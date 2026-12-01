@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudReader — Vista Previa Interactiva del Frontend y Esquema de Infraestructura</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #F8FAFC;
+      color: #0F172A;
+    }
+    .serif-reader {
+      font-family: 'Lora', Georgia, serif;
+    }
+    .mono-code {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .theme-light {
+      background-color: #FFFFFF;
+      color: #0F172A;
+      border-color: #E2E8F0;
+    }
+    .theme-sepia {
+      background-color: #FAF4E4;
+      color: #3B2F2F;
+      border-color: #E4D5B7;
+    }
+    .theme-dark {
+      background-color: #131B2E;
+      color: #E2E8F0;
+      border-color: #263248;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- BARRA SUPERIOR DE NAVEGACIÓN DE LA VISTA PREVIA -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-blue-600 text-white font-bold text-lg flex items-center justify-center shadow-sm">
+        CR
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="font-bold text-base sm:text-lg text-slate-900">CloudReader</h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium" id="syncBadge">
+            ● Sincronizado (SHA-256)
+          </span>
+        </div>
+        <p class="text-xs text-slate-500">Frontend Web + Móvil (Next.js / Capacitor) • OneDrive + Google Drive</p>
+      </div>
+    </div>
+
+    <!-- PESTAÑAS PRINCIPALES PARA VER LAS 3 PANTALLAS DEL FRONT Y LA INFRAESTRUCTURA -->
+    <nav class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+      <button id="tabBtnLibrary" onclick="switchMainView('library')" class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold bg-white text-blue-600 shadow-sm transition">
+        1. Estantería y Filtros
+      </button>
+      <button id="tabBtnReader" onclick="switchMainView('reader')" class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition">
+        2. Visor PDF / ePub
+      </button>
+      <button id="tabBtnCloud" onclick="switchMainView('cloud')" class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition">
+        3. Carpetas OneDrive / GDrive
+      </button>
+      <button id="tabBtnInfra" onclick="switchMainView('infra')" class="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition">
+        4. Esquema Infraestructura
+      </button>
+    </nav>
+
+    <div class="flex items-center gap-2">
+      <button onclick="simulateConflictBanner()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 transition">
+        Simular Conflicto Móvil/Web
+      </button>
+    </div>
+  </header>
+
+  <!-- BANNER DE CONFLICTO MULTI-DISPOSITIVO (OCULTO POR DEFECTO, ACTIVABLE CON BOTÓN) -->
+  <div id="conflictBanner" class="hidden bg-amber-50 border-b border-amber-300 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
+    <div>
+      <strong>Conflicto HTTP 409 detectado en "Clean Architecture.pdf":</strong> Tu celular Android guardó la página <strong>148 (68%)</strong> hace 2 minutos, mientras este navegador está en la página <strong>132 (60%)</strong>.
+    </div>
+    <div class="flex items-center gap-2">
+      <button onclick="resolveConflict('server')" class="px-3 py-1 rounded-md bg-amber-600 text-white font-semibold text-xs hover:bg-amber-700">
+        Saltar a pág. 148 (Celular)
+      </button>
+      <button onclick="resolveConflict('local')" class="px-3 py-1 rounded-md border border-amber-600 text-amber-900 font-medium text-xs hover:bg-amber-100">
+        Mantener pág. 132
+      </button>
+    </div>
+  </div>
+
+  <!-- ====================================================================== -->
+  <!-- VISTA 1: PANTALLA PRINCIPAL DE BIBLIOTECA (Estantería, Tags, Rating)   -->
+  <!-- ====================================================================== -->
+  <section id="viewLibrary" class="flex-1 flex flex-col lg:flex-row max-w-7xl w-full mx-auto">
+    <!-- Barra lateral de clasificación -->
+    <aside class="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 p-4 flex flex-col gap-5 shrink-0">
+      <div>
+        <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Buscar en biblioteca</label>
+        <input
+          id="searchInput"
+          type="search"
+          oninput="renderBooksGrid()"
+          placeholder="Título, autor o #etiqueta..."
+          class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 text-sm focus:outline-none focus:border-blue-500"
+        />
+      </div>
+
+      <div>
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Estado de lectura</div>
+        <div class="flex flex-col gap-1" id="statusFilterList"></div>
+      </div>
+
+      <div>
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Nube y Formato</div>
+        <div class="grid grid-cols-3 gap-1 mb-2">
+          <button onclick="setProviderFilter('all')" id="prov_all" class="px-2 py-1.5 rounded text-xs font-semibold bg-slate-900 text-white">Todas</button>
+          <button onclick="setProviderFilter('onedrive')" id="prov_onedrive" class="px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700">OneDrive</button>
+          <button onclick="setProviderFilter('gdrive')" id="prov_gdrive" class="px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700">GDrive</button>
+        </div>
+        <div class="grid grid-cols-3 gap-1">
+          <button onclick="setFormatFilter('all')" id="fmt_all" class="px-2 py-1.5 rounded text-xs font-semibold bg-slate-900 text-white">Ambos</button>
+          <button onclick="setFormatFilter('pdf')" id="fmt_pdf" class="px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700">PDF</button>
+          <button onclick="setFormatFilter('epub')" id="fmt_epub" class="px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700">ePub</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Etiquetas (#Tags)</div>
+        <div class="flex flex-wrap gap-1.5" id="tagCloudContainer"></div>
+      </div>
+
+      <div class="mt-auto p-3 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-600">
+        <div class="font-semibold text-slate-900 mb-1">Caché Offline (Dexie / Capacitor)</div>
+        <div id="offlineCacheSummary">4 libros descargados (84.5 MB)</div>
+        <div class="mt-1.5 text-[11px] text-slate-500">Disponibles sin conexión en navegador y app móvil.</div>
+      </div>
+    </aside>
+
+    <!-- Cuadrícula de libros -->
+    <main class="flex-1 p-4 sm:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900" id="libraryHeaderTitle">Mi Biblioteca (6 libros)</h2>
+          <p class="text-xs text-slate-500">Haz clic en cualquier estrella para calificar, en "Clasificar" para editar etiquetas o en "Continuar lectura" para abrir el visor.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="switchMainView('cloud')" class="px-3.5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition">
+            + Vincular Carpeta OneDrive / GDrive
+          </button>
+        </div>
+      </div>
+
+      <div id="booksGridContainer" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+    </main>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- VISTA 2: VISOR UNIFICADO PDF.JS / EPUB.JS (Temas, CFI, Notas, Rating)  -->
+  <!-- ====================================================================== -->
+  <section id="viewReader" class="hidden flex-1 flex flex-col">
+    <!-- Barra de herramientas del lector -->
+    <div class="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <button onclick="switchMainView('library')" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+          ← Volver a Estantería
+        </button>
+        <div>
+          <div class="flex items-center gap-2">
+            <h3 class="font-bold text-sm text-slate-900" id="readerBookTitle">Dune — Frank Herbert</h3>
+            <span id="readerFormatBadge" class="px-2 py-0.5 rounded text-[11px] font-bold uppercase bg-indigo-100 text-indigo-800">EPUB</span>
+            <span id="readerProviderBadge" class="px-2 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600">OneDrive</span>
+          </div>
+          <p class="text-[11px] text-slate-500 mono-code" id="readerHashSubtitle">SHA-256: 8f9d2a7c...e41b • Posición sincronizada</p>
+        </div>
+      </div>
+
+      <!-- Controles de Tema (Claro, Sepia, Oscuro) y Fuente/Zoom -->
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
+          <button onclick="setReaderTheme('light')" id="themeBtn_light" class="px-2.5 py-1 rounded font-medium">Claro</button>
+          <button onclick="setReaderTheme('sepia')" id="themeBtn_sepia" class="px-2.5 py-1 rounded font-semibold bg-amber-100 text-amber-900">Sepia</button>
+          <button onclick="setReaderTheme('dark')" id="themeBtn_dark" class="px-2.5 py-1 rounded font-medium">Oscuro</button>
+        </div>
+
+        <div class="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
+          <button onclick="changeReaderFontSize(-10)" class="px-2.5 py-1 font-bold hover:bg-white rounded">A-</button>
+          <span id="readerFontLabel" class="px-2 font-mono text-slate-700">105%</span>
+          <button onclick="changeReaderFontSize(10)" class="px-2.5 py-1 font-bold hover:bg-white rounded">A+</button>
+        </div>
+
+        <div id="readerStarsBar" class="flex items-center gap-0.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-white"></div>
+      </div>
+    </div>
+
+    <!-- Cuerpo del lector: Lienzo del libro + Panel lateral de capítulos y notas -->
+    <div class="flex-1 flex flex-col lg:flex-row overflow-hidden">
+      <div id="readerViewportWrapper" class="flex-1 theme-sepia p-6 sm:p-10 flex flex-col justify-between transition-colors duration-200">
+        <div class="max-w-2xl mx-auto w-full">
+          <div class="flex items-center justify-between text-xs opacity-70 mb-6 pb-2 border-b border-current/15 mono-code">
+            <span id="readerChapterHeader">Capítulo III — Arrakis</span>
+            <span id="readerLocationCode">epubcfi(/6/14[chap03]!/4/2/12/1:0)</span>
+          </div>
+
+          <article id="readerPageContent" class="serif-reader leading-relaxed space-y-4 text-base sm:text-lg"></article>
+        </div>
+
+        <!-- Controles inferiores de paginación y barra de progreso -->
+        <div class="max-w-2xl mx-auto w-full mt-8 pt-4 border-t border-current/15 flex flex-wrap items-center justify-between gap-4">
+          <button onclick="turnReaderPage(-1)" class="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition">
+            ← Página anterior
+          </button>
+
+          <div class="flex items-center gap-3 flex-1 max-w-xs">
+            <div class="w-full h-2 bg-black/10 rounded-full overflow-hidden">
+              <div id="readerProgressBar" class="h-full bg-blue-600 transition-all duration-300" style="width: 42%"></div>
+            </div>
+            <span id="readerProgressLabel" class="text-xs font-bold mono-code">42%</span>
+          </div>
+
+          <button onclick="turnReaderPage(1)" class="px-4 py-2 rounded-full bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition">
+            Página siguiente →
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel lateral derecho de Marcadores, Subrayados y Notas sincronizadas -->
+      <aside class="w-full lg:w-80 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 p-4 flex flex-col gap-4">
+        <div>
+          <h4 class="text-sm font-bold text-slate-900">Marcadores y Subrayados</h4>
+          <p class="text-xs text-slate-500">Se guardan con su página o coordenada EPUB CFI exacta.</p>
+        </div>
+
+        <div class="flex flex-col gap-2">
+          <textarea
+            id="newAnnotationInput"
+            rows="2"
+            placeholder="Agregar nota o marcador en esta página..."
+            class="w-full p-2.5 rounded-lg border border-slate-300 text-xs focus:outline-none focus:border-blue-500"
+          ></textarea>
+          <button onclick="addReaderAnnotation()" class="w-full py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
+            + Guardar marcador en posición actual
+          </button>
+        </div>
+
+        <div id="readerAnnotationsList" class="flex-1 overflow-y-auto space-y-2.5"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- VISTA 3: EXPLORADOR DE CARPETAS DE ONEDRIVE Y GOOGLE DRIVE (Módulo 3)  -->
+  <!-- ====================================================================== -->
+  <section id="viewCloud" class="hidden flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+      <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+        <div>
+          <h2 class="text-lg font-bold text-slate-900">Conector de Carpetas en la Nube (OAuth 2.0 + PKCE)</h2>
+          <p class="text-xs text-slate-500">Selecciona una carpeta de tu Microsoft OneDrive o Google Drive para indexar sus PDFs y ePubs.</p>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="selectCloudExplorerProvider('onedrive')" id="cloudTab_onedrive" class="px-4 py-2 rounded-xl text-xs font-bold border-2 border-blue-600 bg-blue-50 text-blue-700">
+            Microsoft OneDrive (Conectado)
+          </button>
+          <button onclick="selectCloudExplorerProvider('gdrive')" id="cloudTab_gdrive" class="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 bg-white text-slate-700">
+            Google Drive (Conectado)
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Árbol de carpetas en la nube seleccionada -->
+        <div>
+          <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+            Carpetas disponibles en <span id="activeCloudNameLabel">Microsoft OneDrive</span>
+          </div>
+          <div id="cloudFoldersTree" class="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden"></div>
+        </div>
+
+        <!-- Resumen de sincronización e indexación SHA-256 -->
+        <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 flex flex-col justify-between">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900 mb-2">Cómo funciona el escaneo BYOC</h3>
+            <ul class="text-xs text-slate-600 space-y-2">
+              <li>1. Tu navegador o app móvil solicita la lista de archivos `.pdf` y `.epub` directamente a <strong>Microsoft Graph API</strong> o <strong>Google Drive API v3</strong>.</li>
+              <li>2. Se calcula el hash <strong>SHA-256</strong> de cada libro para que nunca pierdas tu página actual, calificación ni etiquetas aunque muevas o renombres el archivo en tu nube.</li>
+              <li>3. Tu servidor backend (<code class="mono-code text-blue-700">server.ts</code>) solo recibe los metadatos JSON (título, hash, progreso y etiquetas).</li>
+            </ul>
+          </div>
+
+          <div id="cloudScanResultBox" class="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+            Haz clic en <strong>"Vincular e Indexar"</strong> en cualquier carpeta de la izquierda para simular la sincronización con el backend.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- VISTA 4: ESQUEMA COMPLETO DE INFRAESTRUCTURA Y FLUJO DE DESPLIEGUE     -->
+  <!-- ====================================================================== -->
+  <section id="viewInfra" class="hidden flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 space-y-6">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+      <h2 class="text-lg font-bold text-slate-900 mb-1">Esquema de Infraestructura Completa (BYOC + Multiplataforma)</h2>
+      <p class="text-xs text-slate-500 mb-5">
+        Observa cómo se separan los archivos pesados (que viajan directo de OneDrive/Google Drive a la caché del dispositivo) de los metadatos ligeros (que van a tu servidor Fastify y PostgreSQL).
+      </p>
+
+      <!-- DIAGRAMA SVG DE INFRAESTRUCTURA DE ALTA CLARIDAD -->
+      <div class="w-full overflow-x-auto bg-slate-950 rounded-2xl p-5 border border-slate-800">
+        <svg viewBox="0 0 960 440" class="w-full h-auto" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="#38BDF8" />
+            </marker>
+            <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="#34D399" />
+            </marker>
+            <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="#FBBF24" />
+            </marker>
+          </defs>
+
+          <!-- COLUMNA 1: CLIENTES (Web + iOS/Android) -->
+          <rect x="24" y="24" width="260" height="392" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="154" y="52" text-anchor="middle" fill="#94A3B8" font-size="12" font-weight="700">1. DISPOSITIVOS DEL USUARIO</text>
+
+          <rect x="44" y="72" width="220" height="90" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5" />
+          <text x="154" y="100" text-anchor="middle" fill="#F8FAFC" font-size="14" font-weight="700">App Web / PWA (Vercel)</text>
+          <text x="154" y="122" text-anchor="middle" fill="#38BDF8" font-size="12">Next.js + PDF.js + Epub.js</text>
+          <text x="154" y="142" text-anchor="middle" fill="#94A3B8" font-size="11">Caché: IndexedDB (Dexie.js)</text>
+
+          <rect x="44" y="182" width="220" height="90" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5" />
+          <text x="154" y="210" text-anchor="middle" fill="#F8FAFC" font-size="14" font-weight="700">App Móvil iOS y Android</text>
+          <text x="154" y="232" text-anchor="middle" fill="#38BDF8" font-size="12">Capacitor Runtime Nativo</text>
+          <text x="154" y="252" text-anchor="middle" fill="#94A3B8" font-size="11">Caché: @capacitor/filesystem</text>
+
+          <rect x="44" y="294" width="220" height="100" rx="12" fill="#172554" stroke="#60A5FA" stroke-width="1" />
+          <text x="154" y="320" text-anchor="middle" fill="#DBEAFE" font-size="13" font-weight="700">Motor Local (Módulos 2, 4, 5)</text>
+          <text x="154" y="340" text-anchor="middle" fill="#93C5FD" font-size="11">• Hash SHA-256 (Web Crypto API)</text>
+          <text x="154" y="358" text-anchor="middle" fill="#93C5FD" font-size="11">• Cola Offline (offlineQueue)</text>
+          <text x="154" y="376" text-anchor="middle" fill="#93C5FD" font-size="11">• Temas Claro / Sepia / Oscuro</text>
+
+          <!-- COLUMNA 2: NUBES DEL USUARIO (BYOC) -->
+          <rect x="364" y="24" width="250" height="175" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="489" y="50" text-anchor="middle" fill="#34D399" font-size="12" font-weight="700">2. NUBE DEL USUARIO (ARCHIVOS)</text>
+
+          <rect x="384" y="66" width="210" height="52" rx="10" fill="#1E293B" stroke="#34D399" stroke-width="1.2" />
+          <text x="489" y="88" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700">Microsoft OneDrive</text>
+          <text x="489" y="106" text-anchor="middle" fill="#A7F3D0" font-size="11">Graph API + OAuth 2.0 PKCE</text>
+
+          <rect x="384" y="130" width="210" height="52" rx="10" fill="#1E293B" stroke="#34D399" stroke-width="1.2" />
+          <text x="489" y="152" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700">Google Drive</text>
+          <text x="489" y="170" text-anchor="middle" fill="#A7F3D0" font-size="11">Drive API v3 (?alt=media)</text>
+
+          <!-- COLUMNA 2 INFERIOR: TU BACKEND REST API -->
+          <rect x="364" y="220" width="250" height="196" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="489" y="246" text-anchor="middle" fill="#FBBF24" font-size="12" font-weight="700">3. TU BACKEND (Railway / Render)</text>
+
+          <rect x="384" y="262" width="210" height="134" rx="12" fill="#1E293B" stroke="#FBBF24" stroke-width="1.5" />
+          <text x="489" y="288" text-anchor="middle" fill="#F8FAFC" font-size="14" font-weight="700">Node.js + Fastify (server.ts)</text>
+          <text x="489" y="310" text-anchor="middle" fill="#FDE68A" font-size="11">• POST /api/books/sync-catalog</text>
+          <text x="489" y="328" text-anchor="middle" fill="#FDE68A" font-size="11">• PATCH /api/books/:id/state</text>
+          <text x="489" y="346" text-anchor="middle" fill="#FDE68A" font-size="11">• POST /api/books/sync-offline-queue</text>
+          <text x="489" y="364" text-anchor="middle" fill="#FDE68A" font-size="11">• GET /api/library &amp; /api/tags</text>
+          <text x="489" y="382" text-anchor="middle" fill="#94A3B8" font-size="10">0 bytes de libros almacenados aquí</text>
+
+          <!-- COLUMNA 3: BASE DE DATOS Y CI/CD -->
+          <rect x="684" y="24" width="252" height="175" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="810" y="50" text-anchor="middle" fill="#94A3B8" font-size="12" font-weight="700">4. CI/CD &amp; REPOSITORIO</text>
+          <rect x="704" y="68" width="212" height="112" rx="12" fill="#1E293B" stroke="#64748B" stroke-width="1.2" />
+          <text x="810" y="96" text-anchor="middle" fill="#F8FAFC" font-size="14" font-weight="700">GitHub Monorepo</text>
+          <text x="810" y="118" text-anchor="middle" fill="#CBD5E1" font-size="11">/frontend (Next.js + Capacitor)</text>
+          <text x="810" y="136" text-anchor="middle" fill="#CBD5E1" font-size="11">/backend (Fastify server.ts)</text>
+          <text x="810" y="156" text-anchor="middle" fill="#38BDF8" font-size="11">Auto-Deploy al hacer git push</text>
+
+          <rect x="684" y="220" width="252" height="196" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5" />
+          <text x="810" y="246" text-anchor="middle" fill="#38BDF8" font-size="12" font-weight="700">5. BASE DE DATOS (Neon / Supabase)</text>
+          <rect x="704" y="262" width="212" height="134" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-width="1.5" />
+          <text x="810" y="288" text-anchor="middle" fill="#F8FAFC" font-size="14" font-weight="700">PostgreSQL Serverless</text>
+          <text x="810" y="310" text-anchor="middle" fill="#BAE6FD" font-size="11">• Tabla: users &amp; synced_folders</text>
+          <text x="810" y="328" text-anchor="middle" fill="#BAE6FD" font-size="11">• Tabla: books (UNIQUE file_hash)</text>
+          <text x="810" y="346" text-anchor="middle" fill="#BAE6FD" font-size="11">• Tabla: reading_states (GIN tags)</text>
+          <text x="810" y="364" text-anchor="middle" fill="#BAE6FD" font-size="11">• Tabla: book_annotations (CFI)</text>
+
+          <!-- FLECHAS DE CONEXIÓN -->
+          <!-- Flujo Binarios PDF/ePub directo Nube -> Dispositivo -->
+          <path d="M 384 115 L 272 115" stroke="#34D399" stroke-width="2.2" fill="none" marker-end="url(#arrowEmerald)" />
+          <text x="324" y="105" text-anchor="middle" fill="#34D399" font-size="10" font-weight="700">Binarios PDF/ePub</text>
+
+          <!-- Flujo JSON Sync Dispositivo -> Backend -->
+          <path d="M 268 330 L 376 330" stroke="#FBBF24" stroke-width="2.2" fill="none" marker-end="url(#arrowAmber)" />
+          <text x="324" y="318" text-anchor="middle" fill="#FBBF24" font-size="10" font-weight="700">JSON Progreso/Tags</text>
+
+          <!-- Flujo SQL Backend -> PostgreSQL -->
+          <path d="M 596 330 L 696 330" stroke="#38BDF8" stroke-width="2.2" fill="none" marker-end="url(#arrowBlue)" />
+          <text x="646" y="318" text-anchor="middle" fill="#38BDF8" font-size="10" font-weight="700">Pool TCP SQL</text>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- MODAL PARA CLASIFICAR LIBRO (Etiquetas, Colecciones, Estado, Rating)   -->
+  <!-- ====================================================================== -->
+  <div id="classifyModal" class="hidden fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base text-slate-900" id="modalBookTitle">Clasificar libro</h3>
+        <button onclick="closeClassifyModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-700 mb-1">Estado de lectura</label>
+        <select id="modalStatusSelect" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+          <option value="unread">Por leer</option>
+          <option value="reading">Leyendo actualmente</option>
+          <option value="completed">Terminado</option>
+          <option value="dropped">Pausado</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-700 mb-1">Etiquetas (separadas por coma)</label>
+        <input id="modalTagsInput" type="text" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" placeholder="arquitectura, favoritos, programación" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-700 mb-1">Notas personales</label>
+        <textarea id="modalNotesInput" rows="3" class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"></textarea>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeClassifyModal()" class="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700">Cancelar</button>
+        <button onclick="saveClassifyModal()" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700">Guardar y Sincronizar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ========================================================================
+    // ESTADO EN MEMORIA DE LA DEMO INTERACTIVA DEL FRONTEND
+    // ========================================================================
+    const INITIAL_BOOKS = [
+      {
+        id: 'b1',
+        title: 'Clean Architecture',
+        author: 'Robert C. Martin',
+        format: 'pdf',
+        provider: 'onedrive',
+        status: 'reading',
+        progressPercent: 60,
+        lastLocation: 'Página 132 de 220',
+        rating: 5,
+        tags: ['arquitectura', 'software', 'favoritos'],
+        isCachedOffline: true,
+        fileHash: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+        notes: 'Excelente explicación sobre desacoplar los adaptadores de almacenamiento externo.',
+        pages: [
+          'Capítulo 22: La Arquitectura Limpia. Las reglas de negocio no deben saber nada sobre la base de datos ni sobre si los archivos binarios residen en OneDrive, Google Drive o en un sistema de archivos local.',
+          'Al definir una interfaz CloudStorageProviderAdapter, el núcleo del lector trata cualquier nube exactamente igual. Si mañana agregas Dropbox o WebDAV, el motor de lectura PDF.js y Epub.js no cambia ni una sola línea.',
+          'Además, al identificar cada libro por su hash criptográfico SHA-256 en lugar de su ruta de carpeta, el usuario puede reorganizar sus carpetas en OneDrive sin perder sus subrayados, progreso ni calificación.'
+        ]
+      },
+      {
+        id: 'b2',
+        title: 'Dune (Edición Ilustrada)',
+        author: 'Frank Herbert',
+        format: 'epub',
+        provider: 'onedrive',
+        status: 'reading',
+        progressPercent: 42,
+        lastLocation: 'epubcfi(/6/14[chap03]!/4/2/12/1:0)',
+        rating: 5,
+        tags: ['ciencia-ficcion', 'novela', 'favoritos'],
+        isCachedOffline: true,
+        fileHash: '4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a',
+        notes: 'El identificador EPUB CFI abre exactamente el mismo párrafo en el celular y en la web.',
+        pages: [
+          'En la primera semana en Arrakis, Paul Atreides descubrió que el desierto tenía su propio ritmo y su propia memoria. Cada gota de agua equivalía a la vida misma.',
+          'No debo tener miedo. El miedo es el asesino de la mente. El miedo es la pequeña muerte que conduce a la destrucción total. Afrontaré mi miedo y permitiré que pase sobre mí y a través de mí.',
+          'Cuando haya pasado, giraré mi ojo interior para escrutar su camino. Allá donde haya pasado el miedo ya no habrá nada. Solo permaneceré yo.'
+        ]
+      },
+      {
+        id: 'b3',
+        title: 'Designing Data-Intensive Applications',
+        author: 'Martin Kleppmann',
+        format: 'pdf',
+        provider: 'gdrive',
+        status: 'completed',
+        progressPercent: 100,
+        lastLocation: 'Página 611 de 611',
+        rating: 5,
+        tags: ['sistemas-distribuidos', 'bases-de-datos', 'software'],
+        isCachedOffline: true,
+        fileHash: 'ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d',
+        notes: 'Referencia clave para la cola de sincronización offline y resolución Last-Write-Wins.',
+        pages: [
+          'Capítulo 5: Replicación y Sincronización Offline-First. Cuando un usuario lee en el avión o sin cobertura móvil, cada cambio de página debe escribirse inmediatamente en la base local (IndexedDB / Filesystem).',
+          'Al recuperar la conexión, la cola offline envía el lote de cambios al servidor PostgreSQL comparando los timestamps ISO para evitar sobrescribir lecturas más recientes.'
+        ]
+      },
+      {
+        id: 'b4',
+        title: 'Cien años de soledad',
+        author: 'Gabriel García Márquez',
+        format: 'epub',
+        provider: 'gdrive',
+        status: 'unread',
+        progressPercent: 0,
+        lastLocation: 'epubcfi(/6/2[cover]!/4/1:0)',
+        rating: 4,
+        tags: ['literatura', 'novela'],
+        isCachedOffline: false,
+        fileHash: 'e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683',
+        notes: 'Pendiente para empezar este fin de semana.',
+        pages: [
+          'Muchos años después, frente al pelotón de fusilamiento, el coronel Aureliano Buendía había de recordar aquella tarde remota en que su padre lo llevó a conocer el hielo.',
+          'Macondo era entonces una aldea de veinte casas de barro y cañabrava construidas a la orilla de un río de aguas diáfanas que se precipitaban por un lecho de piedras pulidas, blancas y enormes como huevos prehistóricos.'
+        ]
+      },
+      {
+        id: 'b5',
+        title: 'Sapiens: De animales a dioses',
+        author: 'Yuval Noah Harari',
+        format: 'epub',
+        provider: 'onedrive',
+        status: 'reading',
+        progressPercent: 25,
+        lastLocation: 'epubcfi(/6/8[part1]!/4/2/6/1:0)',
+        rating: 4,
+        tags: ['historia', 'ensayo'],
+        isCachedOffline: true,
+        fileHash: '7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451',
+        notes: 'Interesante análisis sobre la revolución cognitiva.',
+        pages: [
+          'Hace unos 70.000 años, organismos pertenecientes a la especie Homo sapiens empezaron a formar estructuras todavía más elaboradas llamadas culturas.',
+          'El desarrollo subsiguiente de estas culturas humanas se denomina historia.'
+        ]
+      },
+      {
+        id: 'b6',
+        title: 'Manual de PostgreSQL 17 Avanzado',
+        author: 'PostgreSQL Global Group',
+        format: 'pdf',
+        provider: 'gdrive',
+        status: 'dropped',
+        progressPercent: 18,
+        lastLocation: 'Página 84 de 460',
+        rating: 3,
+        tags: ['bases-de-datos', 'consulta'],
+        isCachedOffline: false,
+        fileHash: '2c624232cdd221771294dfbb310aca000a0df6ac8b66b696d90ef06fdefb64a3',
+        notes: 'Libro de consulta puntual para índices GIN en arreglos de etiquetas.',
+        pages: [
+          'Índices GIN (Generalized Inverted Index) en PostgreSQL: ideales para indexar columnas de tipo TEXT[] como las etiquetas y colecciones de nuestra tabla reading_states.'
+        ]
+      }
+    ];
+
+    let books = INITIAL_BOOKS.slice();
+    let activeStatusFilter = 'all';
+    let activeProviderFilter = 'all';
+    let activeFormatFilter = 'all';
+    let activeTagFilter = null;
+
+    // Estado del visor activo
+    let currentReaderBookId = 'b2';
+    let currentReaderPageIdx = 0;
+    let currentReaderTheme = 'sepia';
+    let currentReaderFontSize = 105;
+    let editingBookId = null;
+    let activeCloudProvider = 'onedrive';
+
+    const annotationsByBook = {
+      b1: [
+        { id: 'a1', loc: 'Pág. 132', text: 'Desacoplar adaptadores OneDrive/GDrive del visor PDF.js', date: 'Hace 2 h' }
+      ],
+      b2: [
+        { id: 'a2', loc: 'epubcfi(/6/14!/4/2)', text: 'Litania contra el miedo — Capítulo 3', date: 'Ayer' }
+      ]
+    };
+
+    const CLOUD_FOLDERS = {
+      onedrive: [
+        { id: 'od-1', name: 'Libros Técnicos & Arquitectura', path: '/Documentos/Libros Técnicos', count: 14, synced: true },
+        { id: 'od-2', name: 'Ciencia Ficción (ePubs)', path: '/Lectura/Ciencia Ficción', count: 22, synced: true },
+        { id: 'od-3', name: 'Universidad & Papers PDF', path: '/Universidad/Papers', count: 9, synced: false }
+      ],
+      gdrive: [
+        { id: 'gd-1', name: 'Biblioteca Personal Google Drive', path: '/Mi unidad/Biblioteca', count: 19, synced: true },
+        { id: 'gd-2', name: 'Novelas Clásicas', path: '/Mi unidad/Novelas Clásicas', count: 11, synced: false }
+      ]
+    };
+
+    // ========================================================================
+    // CAMBIO ENTRE LAS 4 VISTAS PRINCIPALES
+    // ========================================================================
+    function switchMainView(view) {
+      const views = ['library', 'reader', 'cloud', 'infra'];
+      const mapIds = {
+        library: ['viewLibrary', 'tabBtnLibrary'],
+        reader: ['viewReader', 'tabBtnReader'],
+        cloud: ['viewCloud', 'tabBtnCloud'],
+        infra: ['viewInfra', 'tabBtnInfra']
+      };
+
+      views.forEach((v) => {
+        const [secId, btnId] = mapIds[v];
+        const sec = document.getElementById(secId);
+        const btn = document.getElementById(btnId);
+        if (v === view) {
+          sec.classList.remove('hidden');
+          btn.className = 'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold bg-white text-blue-600 shadow-sm transition';
+        } else {
+          sec.classList.add('hidden');
+          btn.className = 'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-900 transition';
+        }
+      });
+
+      if (view === 'reader') {
+        renderReaderView();
+      } else if (view === 'cloud') {
+        renderCloudExplorer();
+      } else if (view === 'library') {
+        renderBooksGrid();
+      }
+    }
+
+    // ========================================================================
+    // RENDERIZADO DE LA ESTANTERÍA Y FILTROS (VISTA 1)
+    // ========================================================================
+    function renderSidebarFilters() {
+      const statusLabels = [
+        { id: 'all', label: 'Todos los libros' },
+        { id: 'reading', label: 'Leyendo ahora' },
+        { id: 'unread', label: 'Por leer' },
+        { id: 'completed', label: 'Terminados' },
+        { id: 'dropped', label: 'Pausados' }
+      ];
+
+      const statusContainer = document.getElementById('statusFilterList');
+      statusContainer.innerHTML = statusLabels
+        .map((s) => {
+          const count = s.id === 'all' ? books.length : books.filter((b) => b.status === s.id).length;
+          const active = activeStatusFilter === s.id;
+          return `
+            <button onclick="setStatusFilter('${s.id}')" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs ${
+              active ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-700 hover:bg-slate-100'
+            }">
+              <span>${s.label}</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] ${active ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}">${count}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      // Etiquetas únicas
+      const tagCounts = {};
+      books.forEach((b) => {
+        (b.tags || []).forEach((t) => {
+          tagCounts[t] = (tagCounts[t] || 0) + 1;
+        });
+      });
+
+      const tagContainer = document.getElementById('tagCloudContainer');
+      tagContainer.innerHTML = Object.entries(tagCounts)
+        .map(([tag, count]) => {
+          const active = activeTagFilter === tag;
+          return `
+            <button onclick="toggleTagFilter('${tag}')" class="px-2.5 py-1 rounded-full text-xs border transition ${
+              active
+                ? 'bg-blue-600 text-white border-blue-600 font-semibold'
+                : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+            }">
+              #${tag} (${count})
+            </button>
+          `;
+        })
+        .join('');
+
+      const cachedCount = books.filter((b) => b.isCachedOffline).length;
+      document.getElementById('offlineCacheSummary').textContent = `${cachedCount} libros descargados (${(cachedCount * 18.4).toFixed(1)} MB)`;
+    }
+
+    function setStatusFilter(status) {
+      activeStatusFilter = status;
+      renderBooksGrid();
+    }
+
+    function setProviderFilter(prov) {
+      activeProviderFilter = prov;
+      ['all', 'onedrive', 'gdrive'].forEach((id) => {
+        const el = document.getElementById('prov_' + id);
+        el.className =
+          id === prov
+            ? 'px-2 py-1.5 rounded text-xs font-semibold bg-slate-900 text-white'
+            : 'px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700';
+      });
+      renderBooksGrid();
+    }
+
+    function setFormatFilter(fmt) {
+      activeFormatFilter = fmt;
+      ['all', 'pdf', 'epub'].forEach((id) => {
+        const el = document.getElementById('fmt_' + id);
+        el.className =
+          id === fmt
+            ? 'px-2 py-1.5 rounded text-xs font-semibold bg-slate-900 text-white'
+            : 'px-2 py-1.5 rounded text-xs font-medium bg-slate-100 text-slate-700';
+      });
+      renderBooksGrid();
+    }
+
+    function toggleTagFilter(tag) {
+      activeTagFilter = activeTagFilter === tag ? null : tag;
+      renderBooksGrid();
+    }
+
+    function rateBook(bookId, stars) {
+      const book = books.find((b) => b.id === bookId);
+      if (book) {
+        book.rating = stars;
+        flashSyncStatus('Guardando calificación ' + stars + '★ en PostgreSQL...');
+        renderBooksGrid();
+        if (currentReaderBookId === bookId) renderReaderView();
+      }
+    }
+
+    function toggleOfflineBook(bookId) {
+      const book = books.find((b) => b.id === bookId);
+      if (book) {
+        book.isCachedOffline = !book.isCachedOffline;
+        flashSyncStatus(
+          book.isCachedOffline
+            ? 'Binario guardado en caché offline (SHA-256 verificado)'
+            : 'Binario liberado de la caché local'
+        );
+        renderBooksGrid();
+      }
+    }
+
+    function openBookInReader(bookId) {
+      currentReaderBookId = bookId;
+      currentReaderPageIdx = 0;
+      switchMainView('reader');
+    }
+
+    function renderBooksGrid() {
+      renderSidebarFilters();
+      const q = (document.getElementById('searchInput')?.value || '').trim().toLowerCase();
+
+      const filtered = books.filter((b) => {
+        if (activeStatusFilter !== 'all' && b.status !== activeStatusFilter) return false;
+        if (activeProviderFilter !== 'all' && b.provider !== activeProviderFilter) return false;
+        if (activeFormatFilter !== 'all' && b.format !== activeFormatFilter) return false;
+        if (activeTagFilter && !b.tags.includes(activeTagFilter)) return false;
+        if (q) {
+          const match =
+            b.title.toLowerCase().includes(q) ||
+            b.author.toLowerCase().includes(q) ||
+            b.tags.some((t) => t.toLowerCase().includes(q));
+          if (!match) return false;
+        }
+        return true;
+      });
+
+      document.getElementById('libraryHeaderTitle').textContent = `Mi Biblioteca (${filtered.length} libros)`;
+
+      const statusBadgeMap = {
+        unread: { text: 'Por leer', cls: 'bg-slate-200 text-slate-700' },
+        reading: { text: 'Leyendo', cls: 'bg-blue-100 text-blue-800' },
+        completed: { text: 'Terminado', cls: 'bg-emerald-100 text-emerald-800' },
+        dropped: { text: 'Pausado', cls: 'bg-rose-100 text-rose-800' }
+      };
+
+      const container = document.getElementById('booksGridContainer');
+      container.innerHTML = filtered
+        .map((book) => {
+          const st = statusBadgeMap[book.status];
+          const starsHtml = [1, 2, 3, 4, 5]
+            .map(
+              (s) =>
+                `<button onclick="rateBook('${book.id}', ${s})" class="text-base ${
+                  book.rating >= s ? 'text-amber-500' : 'text-slate-300'
+                } hover:scale-110 transition">★</button>`
+            )
+            .join('');
+
+          const tagsHtml = book.tags
+            .map(
+              (t) =>
+                `<span onclick="toggleTagFilter('${t}')" class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] cursor-pointer hover:bg-blue-50 hover:text-blue-700">#${t}</span>`
+            )
+            .join('');
+
+          return `
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col justify-between gap-3 shadow-sm hover:shadow-md transition">
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-2.5">
+                  <div class="flex items-center gap-1.5">
+                    <span class="px-2 py-0.5 rounded text-[11px] font-bold uppercase ${
+                      book.format === 'pdf' ? 'bg-rose-100 text-rose-800' : 'bg-indigo-100 text-indigo-800'
+                    }">${book.format}</span>
+                    <span class="px-2 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600 font-medium">${
+                      book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'
+                    }</span>
+                  </div>
+                  <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${st.cls}">${st.text}</span>
+                </div>
+
+                <h3 onclick="openBookInReader('${book.id}')" class="font-bold text-base text-slate-900 hover:text-blue-600 cursor-pointer leading-snug">
+                  ${book.title}
+                </h3>
+                <p class="text-xs text-slate-500 mb-3">${book.author}</p>
+
+                <div class="mb-3">
+                  <div class="flex justify-between text-xs text-slate-500 mb-1">
+                    <span class="truncate max-w-[180px]">${book.lastLocation}</span>
+                    <span class="font-bold text-slate-900">${book.progressPercent}%</span>
+                  </div>
+                  <div class="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div class="h-full bg-blue-600 rounded-full" style="width: ${book.progressPercent}%"></div>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between mb-3">
+                  <div class="flex items-center gap-0.5">${starsHtml}</div>
+                  <button onclick="toggleOfflineBook('${book.id}')" class="px-2 py-0.5 rounded text-[11px] font-medium border ${
+                    book.isCachedOffline
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                      : 'bg-white text-slate-600 border-slate-300'
+                  }">
+                    ${book.isCachedOffline ? '✓ Offline' : '↓ Descargar'}
+                  </button>
+                </div>
+
+                <div class="flex flex-wrap gap-1 mb-2">${tagsHtml}</div>
+                ${
+                  book.notes
+                    ? `<p class="text-[11px] text-slate-500 italic bg-slate-50 p-2 rounded-lg border border-slate-100">"${book.notes}"</p>`
+                    : ''
+                }
+              </div>
+
+              <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+                <button onclick="openBookInReader('${book.id}')" class="flex-1 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition">
+                  ${book.progressPercent > 0 ? 'Continuar lectura' : 'Abrir en lector'}
+                </button>
+                <button onclick="openClassifyModal('${book.id}')" class="px-3 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                  Clasificar
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // ========================================================================
+    // RENDERIZADO DEL VISOR UNIFICADO PDF / EPUB (VISTA 2)
+    // ========================================================================
+    function renderReaderView() {
+      const book = books.find((b) => b.id === currentReaderBookId) || books[0];
+      document.getElementById('readerBookTitle').textContent = `${book.title} — ${book.author}`;
+      document.getElementById('readerFormatBadge').textContent = book.format.toUpperCase();
+      document.getElementById('readerProviderBadge').textContent =
+        book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive';
+      document.getElementById('readerHashSubtitle').textContent = `SHA-256: ${book.fileHash.slice(0, 14)}... • Caché Offline Activa`;
+
+      document.getElementById('readerLocationCode').textContent = book.lastLocation;
+      document.getElementById('readerProgressBar').style.width = `${book.progressPercent}%`;
+      document.getElementById('readerProgressLabel').textContent = `${book.progressPercent}%`;
+
+      const pageText = book.pages[currentReaderPageIdx] || book.pages[0];
+      const pageEl = document.getElementById('readerPageContent');
+      pageEl.style.fontSize = `${currentReaderFontSize}%`;
+      pageEl.innerHTML = `
+        <p>${pageText}</p>
+        <p class="opacity-80 text-sm pt-4">
+          [Página interactiva ${currentReaderPageIdx + 1} de ${book.pages.length} en esta vista previa • Al cambiar de página se actualiza el progreso y se sincroniza con debounce de 2.5s].
+        </p>
+      `;
+
+      // Estrellas en la barra del lector
+      document.getElementById('readerStarsBar').innerHTML = [1, 2, 3, 4, 5]
+        .map(
+          (s) =>
+            `<button onclick="rateBook('${book.id}', ${s})" class="text-sm ${
+              book.rating >= s ? 'text-amber-500' : 'text-slate-300'
+            }">★</button>`
+        )
+        .join('');
+
+      // Notas y marcadores
+      const list = annotationsByBook[book.id] || [];
+      const annContainer = document.getElementById('readerAnnotationsList');
+      annContainer.innerHTML =
+        list.length === 0
+          ? `<p class="text-xs text-slate-400">Aún no hay marcadores en este libro.</p>`
+          : list
+              .map(
+                (a) => `
+              <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
+                <div class="flex justify-between text-[11px] text-blue-600 font-semibold mono-code">
+                  <span>${a.loc}</span>
+                  <span class="text-slate-400">${a.date}</span>
+                </div>
+                <p class="text-slate-700">${a.text}</p>
+              </div>
+            `
+              )
+              .join('');
+    }
+
+    function setReaderTheme(mode) {
+      currentReaderTheme = mode;
+      const wrapper = document.getElementById('readerViewportWrapper');
+      wrapper.className = `flex-1 p-6 sm:p-10 flex flex-col justify-between transition-colors duration-200 theme-${mode}`;
+
+      ['light', 'sepia', 'dark'].forEach((m) => {
+        const btn = document.getElementById('themeBtn_' + m);
+        btn.className =
+          m === mode
+            ? 'px-2.5 py-1 rounded font-semibold bg-blue-600 text-white'
+            : 'px-2.5 py-1 rounded font-medium text-slate-700';
+      });
+    }
+
+    function changeReaderFontSize(delta) {
+      currentReaderFontSize = Math.min(160, Math.max(80, currentReaderFontSize + delta));
+      document.getElementById('readerFontLabel').textContent = `${currentReaderFontSize}%`;
+      renderReaderView();
+    }
+
+    function turnReaderPage(delta) {
+      const book = books.find((b) => b.id === currentReaderBookId) || books[0];
+      currentReaderPageIdx = Math.min(
+        book.pages.length - 1,
+        Math.max(0, currentReaderPageIdx + delta)
+      );
+      book.progressPercent = Math.min(100, Math.max(5, book.progressPercent + delta * 12));
+      if (book.progressPercent >= 100) book.status = 'completed';
+      else book.status = 'reading';
+
+      book.lastLocation =
+        book.format === 'pdf'
+          ? `Página ${130 + currentReaderPageIdx * 5} de 220`
+          : `epubcfi(/6/14[chap0${currentReaderPageIdx + 1}]!/4/2/10/1:0)`;
+
+      flashSyncStatus(`Progreso guardado (${book.progressPercent}%) en Dexie + Backend`);
+      renderReaderView();
+    }
+
+    function addReaderAnnotation() {
+      const input = document.getElementById('newAnnotationInput');
+      const text = input.value.trim() || 'Marcador guardado en posición actual';
+      const book = books.find((b) => b.id === currentReaderBookId) || books[0];
+      if (!annotationsByBook[book.id]) annotationsByBook[book.id] = [];
+      annotationsByBook[book.id].unshift({
+        id: 'ann_' + Date.now(),
+        loc: book.lastLocation,
+        text,
+        date: 'Ahora'
+      });
+      input.value = '';
+      flashSyncStatus('Marcador sincronizado con POST /api/books/:id/annotations');
+      renderReaderView();
+    }
+
+    // ========================================================================
+    // MODAL DE CLASIFICACIÓN (Etiquetas y Estado)
+    // ========================================================================
+    function openClassifyModal(bookId) {
+      editingBookId = bookId;
+      const book = books.find((b) => b.id === bookId);
+      if (!book) return;
+      document.getElementById('modalBookTitle').textContent = `Clasificar: ${book.title}`;
+      document.getElementById('modalStatusSelect').value = book.status;
+      document.getElementById('modalTagsInput').value = book.tags.join(', ');
+      document.getElementById('modalNotesInput').value = book.notes || '';
+      document.getElementById('classifyModal').classList.remove('hidden');
+    }
+
+    function closeClassifyModal() {
+      document.getElementById('classifyModal').classList.add('hidden');
+    }
+
+    function saveClassifyModal() {
+      const book = books.find((b) => b.id === editingBookId);
+      if (!book) return;
+      book.status = document.getElementById('modalStatusSelect').value;
+      book.tags = document
+        .getElementById('modalTagsInput')
+        .value.split(',')
+        .map((t) => t.trim().replace(/^#/, ''))
+        .filter(Boolean);
+      book.notes = document.getElementById('modalNotesInput').value.trim();
+      closeClassifyModal();
+      flashSyncStatus('Etiquetas y estado sincronizados con PATCH /api/books/:id/state');
+      renderBooksGrid();
+    }
+
+    // ========================================================================
+    // EXPLORADOR DE CARPETAS DE ONEDRIVE Y GOOGLE DRIVE (VISTA 3)
+    // ========================================================================
+    function selectCloudExplorerProvider(prov) {
+      activeCloudProvider = prov;
+      document.getElementById('cloudTab_onedrive').className =
+        prov === 'onedrive'
+          ? 'px-4 py-2 rounded-xl text-xs font-bold border-2 border-blue-600 bg-blue-50 text-blue-700'
+          : 'px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 bg-white text-slate-700';
+      document.getElementById('cloudTab_gdrive').className =
+        prov === 'gdrive'
+          ? 'px-4 py-2 rounded-xl text-xs font-bold border-2 border-blue-600 bg-blue-50 text-blue-700'
+          : 'px-4 py-2 rounded-xl text-xs font-semibold border border-slate-300 bg-white text-slate-700';
+      document.getElementById('activeCloudNameLabel').textContent =
+        prov === 'onedrive' ? 'Microsoft OneDrive' : 'Google Drive';
+      renderCloudExplorer();
+    }
+
+    function renderCloudExplorer() {
+      const list = CLOUD_FOLDERS[activeCloudProvider] || [];
+      const tree = document.getElementById('cloudFoldersTree');
+      tree.innerHTML = list
+        .map(
+          (f) => `
+          <div class="p-3.5 flex items-center justify-between gap-3 bg-white hover:bg-slate-50">
+            <div>
+              <div class="font-semibold text-sm text-slate-900">📁 ${f.name}</div>
+              <div class="text-xs text-slate-500 mono-code">${f.path} • ${f.count} archivos PDF/ePub</div>
+            </div>
+            <button onclick="linkCloudFolder('${f.id}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${
+              f.synced
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-blue-600 text-white hover:bg-blue-700'
+            }">
+              ${f.synced ? '✓ Vinculada (Re-escanear)' : 'Vincular e Indexar'}
+            </button>
+          </div>
+        `
+        )
+        .join('');
+    }
+
+    function linkCloudFolder(folderId) {
+      const list = CLOUD_FOLDERS[activeCloudProvider] || [];
+      const folder = list.find((f) => f.id === folderId);
+      if (!folder) return;
+      folder.synced = true;
+      document.getElementById('cloudScanResultBox').innerHTML = `
+        <strong>✓ Carpeta "${folder.name}" sincronizada con éxito:</strong> Se escanearon ${folder.count} archivos en ${
+        activeCloudProvider === 'onedrive' ? 'Microsoft OneDrive' : 'Google Drive'
+      }, se verificaron sus hashes SHA-256 y se enviaron a <code class="mono-code">POST /api/books/sync-catalog</code>.
+      `;
+      flashSyncStatus(`Catálogo de "${folder.name}" sincronizado`);
+      renderCloudExplorer();
+    }
+
+    // ========================================================================
+    // SIMULADOR DE CONFLICTO MULTI-DISPOSITIVO Y BADGE DE SYNC
+    // ========================================================================
+    function simulateConflictBanner() {
+      document.getElementById('conflictBanner').classList.remove('hidden');
+    }
+
+    function resolveConflict(choice) {
+      const b1 = books.find((b) => b.id === 'b1');
+      if (b1 && choice === 'server') {
+        b1.progressPercent = 68;
+        b1.lastLocation = 'Página 148 de 220';
+      }
+      document.getElementById('conflictBanner').classList.add('hidden');
+      flashSyncStatus(
+        choice === 'server'
+          ? 'Posición actualizada a pág. 148 (desde tu celular)'
+          : 'Se forzó la posición de este navegador (pág. 132)'
+      );
+      renderBooksGrid();
+    }
+
+    function flashSyncStatus(msg) {
+      const badge = document.getElementById('syncBadge');
+      badge.textContent = '↻ ' + msg;
+      badge.className = 'text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-medium';
+      setTimeout(() => {
+        badge.textContent = '● Sincronizado (SHA-256)';
+        badge.className = 'text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium';
+      }, 2400);
+    }
+
+    // Inicializar al cargar
+    window.addEventListener('DOMContentLoaded', () => {
+      renderBooksGrid();
+    });
+  </script>
+</body>
+</html>

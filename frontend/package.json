@@ -1,0 +1,34 @@
+{
+  "name": "cloud-reader-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Frontend Web + PWA + Capacitor (iOS/Android) para lector PDF/ePub conectado a OneDrive y Google Drive",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "cap:sync": "next build && npx cap sync",
+    "cap:android": "npx cap open android",
+    "cap:ios": "npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/filesystem": "^6.0.0",
+    "@capacitor/ios": "^6.1.0",
+    "dexie": "^4.0.8",
+    "epubjs": "^0.3.93",
+    "lucide-react": "^0.460.0",
+    "next": "14.2.5",
+    "pdfjs-dist": "^4.4.168",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.0",
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "typescript": "^5.5.3"
+  }
+}

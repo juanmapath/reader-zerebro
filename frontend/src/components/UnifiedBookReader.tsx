@@ -1,0 +1,1467 @@
+/**
+ * ============================================================================
+ * MÓDULO 4: VISORES UNIFICADOS DE LECTURA PDF (PDF.js) Y ePUB (Epub.js)
+ * CON TEMAS (Claro, Sepia, Oscuro), RESTAURACIÓN DE PÁGINA / EPUB CFI,
+ * MARCADORES, CALIFICACIÓN RÁPIDA Y GUARDADO AUTOMÁTICO OFFLINE-FIRST
+ * ============================================================================
+ *
+ * INSTALACIÓN EN EL FRONTEND (Next.js + Capacitor):
+ *   npm install pdfjs-dist epubjs lucide-react
+ *
+ * ARQUITECTURA DE ESTE MÓDULO:
+ *   1. `UnifiedBookReader`: Componente contenedor principal que recibe `bookId`,
+ *      solicita el binario a `CloudLibraryCoordinator.getOrDownloadBookForReading()`
+ *      (mostrando barra de progreso si se descarga de OneDrive/GDrive o abriendo
+ *      instantáneamente desde IndexedDB / Capacitor Filesystem si ya está en caché).
+ *   2. Barra superior y panel de controles de lectura:
+ *      - Selector de tema visual (`light` | `sepia` | `dark`) aplicado tanto al
+ *        DOM de Epub.js como al filtro de `<canvas>` de PDF.js.
+ *      - Control de escala/zoom (PDF) y tamaño de fuente en `%` (ePub).
+ *      - Tabla de contenidos (TOC) desplegable, panel de marcadores/notas y
+ *        selector rápido de calificación (1 a 5 estrellas).
+ *   3. `PdfCanvasEngine`: Renderizador de alta nitidez (`devicePixelRatio`) sobre
+ *      `pdfjs-dist`, navegación por teclado/toque, salto directo a página y emisión
+ *      automática de `(pageNumber, progressPercent)`.
+ *   4. `EpubRenditionEngine`: Renderizador adaptable sobre `epubjs`, inyección de
+ *      temas CSS, restauración exacta del párrafo con `EPUB CFI` (`epubcfi(...)`),
+ *      extracción de capítulos y selección de texto para crear subrayados/notas.
+ */
+
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  LocalAnnotationRecord,
+  LocalBookRecord,
+  ReaderSyncEngine,
+  ServerConflictPayload,
+  localDB,
+} from '../lib/offlineSyncEngine';
+import { CloudLibraryCoordinator } from '../lib/cloudAdapters';
+
+// ============================================================================
+// 1. TIPOS Y CONFIGURACIÓN DE TEMAS DE LECTURA
+// ============================================================================
+
+export type ReaderThemeMode = 'light' | 'sepia' | 'dark';
+
+export interface TocChapterItem {
+  id: string;
+  label: string;
+  href: string;
+}
+
+export interface UnifiedBookReaderProps {
+  bookId: string;
+  coordinator: CloudLibraryCoordinator;
+  syncEngine: ReaderSyncEngine;
+  apiBaseUrl: string;
+  getAuthToken: () => string | null;
+  onClose: () => void;
+}
+
+const THEME_PALETTES: Record<
+  ReaderThemeMode,
+  {
+    name: string;
+    bg: string;
+    surface: string;
+    text: string;
+    muted: string;
+    border: string;
+    accent: string;
+    pdfCanvasFilter: string;
+  }
+> = {
+  light: {
+    name: 'Claro',
+    bg: '#F8FAFC',
+    surface: '#FFFFFF',
+    text: '#0F172A',
+    muted: '#64748B',
+    border: '#E2E8F0',
+    accent: '#2563EB',
+    pdfCanvasFilter: 'none',
+  },
+  sepia: {
+    name: 'Sepia',
+    bg: '#F4ECD8',
+    surface: '#FAF4E4',
+    text: '#3B2F2F',
+    muted: '#7A6855',
+    border: '#E4D5B7',
+    accent: '#B45309',
+    pdfCanvasFilter: 'sepia(0.38) contrast(0.96) brightness(0.98)',
+  },
+  dark: {
+    name: 'Oscuro',
+    bg: '#0B0F17',
+    surface: '#161E2E',
+    text: '#E2E8F0',
+    muted: '#94A3B8',
+    border: '#263248',
+    accent: '#60A5FA',
+    pdfCanvasFilter: 'invert(0.9) hue-rotate(180deg) contrast(0.92)',
+  },
+};
+
+// ============================================================================
+// 2. COMPONENTE PRINCIPAL: UnifiedBookReader
+// ============================================================================
+
+export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
+  bookId,
+  coordinator,
+  syncEngine,
+  apiBaseUrl,
+  getAuthToken,
+  onClose,
+}) => {
+  // Estado del libro y su binario
+  const [book, setBook] = useState<LocalBookRecord | null>(null);
+  const [binaryBuffer, setBinaryBuffer] = useState<ArrayBuffer | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number>(0);
+  const [isLoadingBinary, setIsLoadingBinary] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Preferencias visuales persistidas en localStorage
+  const [theme, setTheme] = useState<ReaderThemeMode>(() => {
+    if (typeof window !== 'undefined') {
+      return (localStorage.getItem('cloud_reader_theme') as ReaderThemeMode) || 'sepia';
+    }
+    return 'sepia';
+  });
+  const [fontSizePercent, setFontSizePercent] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      return Number(localStorage.getItem('cloud_reader_font_size') || 105);
+    }
+    return 105;
+  });
+  const [pdfScale, setPdfScale] = useState<number>(1.25);
+
+  // Estado de navegación y paneles laterales
+  const [currentLocation, setCurrentLocation] = useState<string>('1');
+  const [progressPercent, setProgressPercent] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [tocItems, setTocItems] = useState<TocChapterItem[]>([]);
+  const [annotations, setAnnotations] = useState<LocalAnnotationRecord[]>([]);
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'toc' | 'annotations' | 'settings'>('none');
+  const [newNoteText, setNewNoteText] = useState<string>('');
+  const [pendingHighlightText, setPendingHighlightText] = useState<string>('');
+  const [conflictAlert, setConflictAlert] = useState<ServerConflictPayload | null>(null);
+
+  // Referencia para saltar a una página o capítulo desde el índice o marcadores
+  const jumpToLocationRef = useRef<((targetLocation: string) => void) | null>(null);
+
+  const palette = THEME_PALETTES[theme];
+
+  // Guardar preferencias de tema y tamaño de letra
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('cloud_reader_theme', theme);
+      localStorage.setItem('cloud_reader_font_size', String(fontSizePercent));
+    }
+  }, [theme, fontSizePercent]);
+
+  // 1. Cargar el libro desde caché offline o descargarlo de OneDrive / Google Drive
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadBookAndAnnotations() {
+      setIsLoadingBinary(true);
+      setLoadError(null);
+      setDownloadPercent(0);
+
+      try {
+        const { book: loadedBook, binary } = await coordinator.getOrDownloadBookForReading(
+          bookId,
+          (_loaded, _total, percent) => {
+            if (isMounted) setDownloadPercent(percent);
+          }
+        );
+
+        if (!isMounted) return;
+        setBook(loadedBook);
+        setBinaryBuffer(binary);
+        setCurrentLocation(loadedBook.lastLocation || '1');
+        setProgressPercent(loadedBook.progressPercent || 0);
+        if (loadedBook.totalPages) setTotalPages(loadedBook.totalPages);
+
+        // Cargar marcadores y subrayados desde Dexie.js local y luego refrescar desde el backend
+        const localAnn = await localDB.annotations.where('bookId').equals(bookId).toArray();
+        if (isMounted) setAnnotations(localAnn);
+
+        const token = getAuthToken();
+        if (token && navigator.onLine) {
+          const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/books/${bookId}/annotations`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const serverAnn: LocalAnnotationRecord[] = (data.annotations || []).map((a: any) => ({
+              id: a.id,
+              bookId,
+              location: a.location,
+              highlightedText: a.highlightedText,
+              note: a.note,
+              color: a.color || 'yellow',
+              createdAt: a.createdAt,
+              pendingSync: false,
+            }));
+            await localDB.annotations.bulkPut(serverAnn);
+            if (isMounted) setAnnotations(serverAnn);
+          }
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          setLoadError(err?.message || 'No se pudo cargar el archivo del libro.');
+        }
+      } finally {
+        if (isMounted) setIsLoadingBinary(false);
+      }
+    }
+
+    loadBookAndAnnotations();
+    return () => {
+      isMounted = false;
+    };
+  }, [bookId, coordinator, apiBaseUrl, getAuthToken]);
+
+  // 2. Callback unificado cuando el usuario cambia de página en PDF.js o Epub.js
+  const handleLocationUpdate = useCallback(
+    async (nextLocation: string, nextPercent: number, detectedTotalPages?: number) => {
+      const roundedPercent = Math.min(100, Math.max(0, Number(nextPercent.toFixed(2))));
+      setCurrentLocation(nextLocation);
+      setProgressPercent(roundedPercent);
+      if (detectedTotalPages && detectedTotalPages > 0) {
+        setTotalPages(detectedTotalPages);
+      }
+
+      const updated = await syncEngine.updateBookReadingState(
+        bookId,
+        {
+          lastLocation: nextLocation,
+          progressPercent: roundedPercent,
+        },
+        false // Usa el debounce automático de 2.5s configurado en ReaderSyncEngine
+      );
+
+      if (updated) {
+        setBook(updated);
+      }
+    },
+    [bookId, syncEngine]
+  );
+
+  // 3. Actualizar calificación (1-5 estrellas) inmediatamente desde el lector
+  const handleRatingChange = async (newRating: number) => {
+    if (!book) return;
+    const updated = await syncEngine.updateBookReadingState(
+      book.id,
+      { rating: newRating },
+      true // Envío inmediato
+    );
+    if (updated) setBook(updated);
+  };
+
+  // 4. Crear un nuevo marcador o nota en la página/CFI actual
+  const handleSaveAnnotation = async () => {
+    if (!book) return;
+    const tempId = crypto.randomUUID();
+    const record: LocalAnnotationRecord = {
+      id: tempId,
+      bookId: book.id,
+      location: currentLocation,
+      highlightedText: pendingHighlightText || undefined,
+      note: newNoteText.trim() || 'Marcador de página',
+      color: 'yellow',
+      createdAt: new Date().toISOString(),
+      pendingSync: true,
+    };
+
+    // Guardar primero en Dexie.js local
+    await localDB.annotations.put(record);
+    setAnnotations((prev) => [...prev, record]);
+    setNewNoteText('');
+    setPendingHighlightText('');
+
+    // Intentar sincronizar con `POST /api/books/:bookId/annotations`
+    const token = getAuthToken();
+    if (token && navigator.onLine) {
+      try {
+        const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/books/${book.id}/annotations`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            location: record.location,
+            highlightedText: record.highlightedText,
+            note: record.note,
+            color: record.color,
+          }),
+        });
+        if (res.ok) {
+          const { annotation } = await res.json();
+          await localDB.annotations.delete(tempId);
+          const syncedRecord: LocalAnnotationRecord = {
+            ...record,
+            id: annotation.id,
+            createdAt: annotation.createdAt,
+            pendingSync: false,
+          };
+          await localDB.annotations.put(syncedRecord);
+          setAnnotations((prev) => prev.map((a) => (a.id === tempId ? syncedRecord : a)));
+        }
+      } catch {
+        // Queda marcado con pendingSync: true en Dexie.js
+      }
+    }
+  };
+
+  const handleDeleteAnnotation = async (annotationId: string) => {
+    await localDB.annotations.delete(annotationId);
+    setAnnotations((prev) => prev.filter((a) => a.id !== annotationId));
+
+    const token = getAuthToken();
+    if (token && navigator.onLine) {
+      await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/annotations/${annotationId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  };
+
+  // Forzar sincronización inmediata al cerrar el lector
+  const handleCloseReader = async () => {
+    if (book) {
+      await syncEngine.updateBookReadingState(
+        book.id,
+        {
+          lastLocation: currentLocation,
+          progressPercent,
+        },
+        true
+      );
+    }
+    onClose();
+  };
+
+  // ==========================================================================
+  // RENDERIZADO DE PANTALLA DE CARGA / DESCARGA DESDE NUBE
+  // ==========================================================================
+
+  if (isLoadingBinary) {
+    return (
+      <div
+        style={{
+          backgroundColor: palette.bg,
+          color: palette.text,
+          minHeight: '100vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '420px',
+            width: '100%',
+            backgroundColor: palette.surface,
+            border: `1px solid ${palette.border}`,
+            borderRadius: '16px',
+            padding: '28px',
+            textAlign: 'center',
+          }}
+        >
+          <p style={{ fontSize: '16px', fontWeight: 600, marginBottom: '12px' }}>
+            Preparando libro para lectura offline...
+          </p>
+          <div
+            style={{
+              height: '8px',
+              width: '100%',
+              backgroundColor: palette.border,
+              borderRadius: '999px',
+              overflow: 'hidden',
+              marginBottom: '10px',
+            }}
+          >
+            <div
+              style={{
+                height: '100%',
+                width: `${downloadPercent}%`,
+                backgroundColor: palette.accent,
+                transition: 'width 0.2s ease',
+              }}
+            />
+          </div>
+          <p style={{ fontSize: '13px', color: palette.muted }}>
+            {downloadPercent > 0
+              ? `${downloadPercent}% descargado y verificado con SHA-256`
+              : 'Verificando caché local IndexedDB / Capacitor...'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !book || !binaryBuffer) {
+    return (
+      <div
+        style={{
+          backgroundColor: palette.bg,
+          color: palette.text,
+          minHeight: '100vh',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '460px',
+            backgroundColor: palette.surface,
+            border: `1px solid ${palette.border}`,
+            borderRadius: '16px',
+            padding: '28px',
+            textAlign: 'center',
+          }}
+        >
+          <h3 style={{ fontSize: '18px', fontWeight: 600, marginBottom: '8px' }}>
+            No se pudo abrir el libro
+          </h3>
+          <p style={{ fontSize: '14px', color: palette.muted, marginBottom: '20px' }}>
+            {loadError || 'El binario del archivo no está disponible.'}
+          </p>
+          <button
+            onClick={onClose}
+            style={{
+              padding: '10px 20px',
+              borderRadius: '10px',
+              backgroundColor: palette.accent,
+              color: '#FFFFFF',
+              border: 'none',
+              cursor: 'pointer',
+              fontWeight: 500,
+            }}
+          >
+            Volver a la biblioteca
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        backgroundColor: palette.bg,
+        color: palette.text,
+        height: '100vh',
+        width: '100vw',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        position: 'fixed',
+        inset: 0,
+        zIndex: 50,
+      }}
+    >
+      {/* ====================================================================
+          BARRA SUPERIOR DEL LECTOR (Título, Progreso, Calificación, Paneles)
+      ==================================================================== */}
+      <header
+        style={{
+          height: '60px',
+          backgroundColor: palette.surface,
+          borderBottom: `1px solid ${palette.border}`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '0 16px',
+          gap: '12px',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+          <button
+            onClick={handleCloseReader}
+            title="Guardar y volver a la estantería"
+            style={{
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: `1px solid ${palette.border}`,
+              backgroundColor: 'transparent',
+              color: palette.text,
+              cursor: 'pointer',
+              fontSize: '13px',
+              fontWeight: 500,
+            }}
+          >
+            ← Biblioteca
+          </button>
+
+          <div style={{ minWidth: 0 }}>
+            <h1
+              style={{
+                fontSize: '15px',
+                fontWeight: 600,
+                margin: 0,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {book.title}
+            </h1>
+            <span style={{ fontSize: '12px', color: palette.muted }}>
+              {book.format.toUpperCase()} • {book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} •{' '}
+              {book.isCachedOffline ? 'Disponible Offline' : 'En línea'}
+            </span>
+          </div>
+        </div>
+
+        {/* Acciones rápidas: Calificación 1-5 estrellas, Índice, Marcadores y Tema */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {/* Estrellas de calificación rápida */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '2px',
+              padding: '4px 8px',
+              borderRadius: '8px',
+              border: `1px solid ${palette.border}`,
+            }}
+            title="Calificar libro"
+          >
+            {[1, 2, 3, 4, 5].map((star) => (
+              <button
+                key={star}
+                onClick={() => handleRatingChange(star)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: '15px',
+                  color: (book.rating || 0) >= star ? '#F59E0B' : palette.muted,
+                  padding: '0 2px',
+                }}
+              >
+                ★
+              </button>
+            ))}
+          </div>
+
+          {book.format === 'epub' && (
+            <button
+              onClick={() => setActiveDrawer(activeDrawer === 'toc' ? 'none' : 'toc')}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: `1px solid ${palette.border}`,
+                backgroundColor: activeDrawer === 'toc' ? palette.accent : 'transparent',
+                color: activeDrawer === 'toc' ? '#FFFFFF' : palette.text,
+                cursor: 'pointer',
+                fontSize: '13px',
+              }}
+            >
+              Capítulos ({tocItems.length})
+            </button>
+          )}
+
+          <button
+            onClick={() => setActiveDrawer(activeDrawer === 'annotations' ? 'none' : 'annotations')}
+            style={{
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: `1px solid ${palette.border}`,
+              backgroundColor: activeDrawer === 'annotations' ? palette.accent : 'transparent',
+              color: activeDrawer === 'annotations' ? '#FFFFFF' : palette.text,
+              cursor: 'pointer',
+              fontSize: '13px',
+            }}
+          >
+            Notas ({annotations.length})
+          </button>
+
+          <button
+            onClick={() => setActiveDrawer(activeDrawer === 'settings' ? 'none' : 'settings')}
+            style={{
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: `1px solid ${palette.border}`,
+              backgroundColor: activeDrawer === 'settings' ? palette.accent : 'transparent',
+              color: activeDrawer === 'settings' ? '#FFFFFF' : palette.text,
+              cursor: 'pointer',
+              fontSize: '13px',
+            }}
+          >
+            Aa / Tema
+          </button>
+        </div>
+      </header>
+
+      {/* ====================================================================
+          BANNER DE RESOLUCIÓN DE CONFLICTO MULTI-DISPOSITIVO (Si aplica)
+      ==================================================================== */}
+      {conflictAlert && (
+        <div
+          style={{
+            backgroundColor: '#FEF3C7',
+            color: '#92400E',
+            padding: '10px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '13px',
+            borderBottom: '1px solid #F59E0B',
+          }}
+        >
+          <span>
+            Otro dispositivo guardó un progreso más reciente ({conflictAlert.serverState.progressPercent}%).
+            ¿Deseas saltar a esa posición?
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              onClick={async () => {
+                const targetLoc = conflictAlert.serverState.lastLocation;
+                await syncEngine.resolveReadingConflict(
+                  book.id,
+                  'use_server',
+                  conflictAlert.serverState
+                );
+                jumpToLocationRef.current?.(targetLoc);
+                setConflictAlert(null);
+              }}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                backgroundColor: '#D97706',
+                color: '#FFFFFF',
+                border: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              Ir a página reciente
+            </button>
+            <button
+              onClick={async () => {
+                await syncEngine.resolveReadingConflict(book.id, 'keep_local');
+                setConflictAlert(null);
+              }}
+              style={{
+                padding: '4px 10px',
+                borderRadius: '6px',
+                backgroundColor: 'transparent',
+                color: '#92400E',
+                border: '1px solid #D97706',
+                cursor: 'pointer',
+              }}
+            >
+              Mantener posición actual
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          CUERPO PRINCIPAL: VISOR PDF.JS O EPUB.JS + PANEL LATERAL OPCIONAL
+      ==================================================================== */}
+      <div style={{ flex: 1, display: 'flex', position: 'relative', overflow: 'hidden' }}>
+        <main style={{ flex: 1, height: '100%', overflow: 'hidden', position: 'relative' }}>
+          {book.format === 'pdf' ? (
+            <PdfCanvasEngine
+              binaryBuffer={binaryBuffer}
+              initialPage={parseInt(book.lastLocation, 10) || 1}
+              scale={pdfScale}
+              theme={theme}
+              onLocationChange={handleLocationUpdate}
+              registerJumpHandler={(fn) => {
+                jumpToLocationRef.current = fn;
+              }}
+            />
+          ) : (
+            <EpubRenditionEngine
+              binaryBuffer={binaryBuffer}
+              initialCfi={book.lastLocation !== '1' ? book.lastLocation : undefined}
+              theme={theme}
+              fontSizePercent={fontSizePercent}
+              onLocationChange={(cfi, percent) => handleLocationUpdate(cfi, percent)}
+              onTocLoaded={setTocItems}
+              onTextSelected={(selectedText, cfiRange) => {
+                setPendingHighlightText(selectedText);
+                setCurrentLocation(cfiRange);
+                setActiveDrawer('annotations');
+              }}
+              registerJumpHandler={(fn) => {
+                jumpToLocationRef.current = fn;
+              }}
+            />
+          )}
+        </main>
+
+        {/* PANEL LATERAL DESPLEGABLE (Capítulos, Notas/Marcadores o Ajustes de Tema) */}
+        {activeDrawer !== 'none' && (
+          <aside
+            style={{
+              width: '320px',
+              maxWidth: '85vw',
+              height: '100%',
+              backgroundColor: palette.surface,
+              borderLeft: `1px solid ${palette.border}`,
+              padding: '16px',
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            {activeDrawer === 'settings' && (
+              <div>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '12px' }}>
+                  Apariencia de lectura
+                </h3>
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+                  {(['light', 'sepia', 'dark'] as ReaderThemeMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => setTheme(mode)}
+                      style={{
+                        flex: 1,
+                        padding: '10px',
+                        borderRadius: '8px',
+                        border:
+                          theme === mode
+                            ? `2px solid ${palette.accent}`
+                            : `1px solid ${palette.border}`,
+                        backgroundColor: THEME_PALETTES[mode].bg,
+                        color: THEME_PALETTES[mode].text,
+                        cursor: 'pointer',
+                        fontWeight: 500,
+                        fontSize: '13px',
+                      }}
+                    >
+                      {THEME_PALETTES[mode].name}
+                    </button>
+                  ))}
+                </div>
+
+                {book.format === 'epub' ? (
+                  <div>
+                    <label
+                      style={{
+                        display: 'block',
+                        fontSize: '13px',
+                        color: palette.muted,
+                        marginBottom: '8px',
+                      }}
+                    >
+                      Tamaño de fuente ({fontSizePercent}%)
+                    </label>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        onClick={() => setFontSizePercent((p) => Math.max(75, p - 10))}
+                        style={{
+                          flex: 1,
+                          padding: '8px',
+                          borderRadius: '8px',
+                          border: `1px solid ${palette.border}`,
+                          background: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        A-
+                      </button>
+                      <button
+                        onClick={() => setFontSizePercent((p) => Math.min(180, p + 10))}
+                        style={{
+                          flex: 1,
+                          padding: '8px',
+                          borderRadius: '8px',
+                          border: `1px solid ${palette.border}`,
+                          background: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        A+
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label
+                      style={{
+                        display: 'block',
+                        fontSize: '13px',
+                        color: palette.muted,
+                        marginBottom: '8px',
+                      }}
+                    >
+                      Zoom del PDF ({Math.round(pdfScale * 100)}%)
+                    </label>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        onClick={() => setPdfScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+                        style={{
+                          flex: 1,
+                          padding: '8px',
+                          borderRadius: '8px',
+                          border: `1px solid ${palette.border}`,
+                          background: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Zoom -
+                      </button>
+                      <button
+                        onClick={() => setPdfScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
+                        style={{
+                          flex: 1,
+                          padding: '8px',
+                          borderRadius: '8px',
+                          border: `1px solid ${palette.border}`,
+                          background: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Zoom +
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeDrawer === 'toc' && (
+              <div>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '12px' }}>
+                  Tabla de Capítulos
+                </h3>
+                {tocItems.length === 0 ? (
+                  <p style={{ fontSize: '13px', color: palette.muted }}>
+                    Este libro no incluye tabla de capítulos estructurada.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {tocItems.map((item) => (
+                      <button
+                        key={item.id}
+                        onClick={() => {
+                          jumpToLocationRef.current?.(item.href);
+                          setActiveDrawer('none');
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                          fontSize: '13px',
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeDrawer === 'annotations' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <h3 style={{ fontSize: '15px', fontWeight: 600, margin: 0 }}>
+                  Marcadores y Notas
+                </h3>
+
+                {pendingHighlightText && (
+                  <blockquote
+                    style={{
+                      margin: 0,
+                      padding: '8px 10px',
+                      borderLeft: `3px solid ${palette.accent}`,
+                      fontSize: '12px',
+                      color: palette.muted,
+                      backgroundColor: palette.bg,
+                      borderRadius: '4px',
+                    }}
+                  >
+                    "{pendingHighlightText}"
+                  </blockquote>
+                )}
+
+                <textarea
+                  value={newNoteText}
+                  onChange={(e) => setNewNoteText(e.target.value)}
+                  placeholder="Escribe una nota o deja vacío para guardar marcador en la posición actual..."
+                  rows={3}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.bg,
+                    color: palette.text,
+                    fontSize: '13px',
+                    resize: 'vertical',
+                  }}
+                />
+                <button
+                  onClick={handleSaveAnnotation}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    backgroundColor: palette.accent,
+                    color: '#FFFFFF',
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                  }}
+                >
+                  + Guardar marcador en esta posición
+                </button>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                  {annotations.map((ann) => (
+                    <div
+                      key={ann.id}
+                      style={{
+                        padding: '10px',
+                        borderRadius: '8px',
+                        border: `1px solid ${palette.border}`,
+                        backgroundColor: palette.bg,
+                        fontSize: '13px',
+                      }}
+                    >
+                      {ann.highlightedText && (
+                        <p
+                          style={{
+                            fontStyle: 'italic',
+                            fontSize: '12px',
+                            color: palette.muted,
+                            margin: '0 0 6px 0',
+                          }}
+                        >
+                          "{ann.highlightedText}"
+                        </p>
+                      )}
+                      <p style={{ margin: '0 0 8px 0' }}>{ann.note}</p>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          fontSize: '11px',
+                          color: palette.muted,
+                        }}
+                      >
+                        <button
+                          onClick={() => jumpToLocationRef.current?.(ann.location)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: palette.accent,
+                            cursor: 'pointer',
+                            padding: 0,
+                            fontWeight: 500,
+                          }}
+                        >
+                          Ir a posición →
+                        </button>
+                        <button
+                          onClick={() => handleDeleteAnnotation(ann.id)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: '#EF4444',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* ====================================================================
+          BARRA INFERIOR DE PROGRESO DE LECTURA
+      ==================================================================== */}
+      <footer
+        style={{
+          height: '44px',
+          backgroundColor: palette.surface,
+          borderTop: `1px solid ${palette.border}`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '0 16px',
+          fontSize: '12px',
+          color: palette.muted,
+          flexShrink: 0,
+        }}
+      >
+        <span>
+          {book.format === 'pdf'
+            ? `Página ${currentLocation} de ${totalPages}`
+            : `Posición CFI guardada`}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div
+            style={{
+              width: '140px',
+              height: '6px',
+              backgroundColor: palette.border,
+              borderRadius: '999px',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${progressPercent}%`,
+                height: '100%',
+                backgroundColor: palette.accent,
+              }}
+            />
+          </div>
+          <span style={{ fontWeight: 600, color: palette.text }}>{progressPercent}%</span>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+// ============================================================================
+// 3. SUB-MOTOR 1: PdfCanvasEngine (Renderizado PDF.js sobre HTML5 Canvas)
+// ============================================================================
+
+interface PdfCanvasEngineProps {
+  binaryBuffer: ArrayBuffer;
+  initialPage: number;
+  scale: number;
+  theme: ReaderThemeMode;
+  onLocationChange: (pageString: string, percent: number, totalPages: number) => void;
+  registerJumpHandler: (fn: (targetPage: string) => void) => void;
+}
+
+const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
+  binaryBuffer,
+  initialPage,
+  scale,
+  theme,
+  onLocationChange,
+  registerJumpHandler,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfDocRef = useRef<any>(null);
+  const renderTaskRef = useRef<any>(null);
+
+  const [currentPage, setCurrentPage] = useState<number>(initialPage || 1);
+  const [numPages, setNumPages] = useState<number>(1);
+  const palette = THEME_PALETTES[theme];
+
+  // Cargar documento binario en PDF.js
+  useEffect(() => {
+    let isCancelled = false;
+
+    async function initPdf() {
+      const pdfjsLib = await import('pdfjs-dist');
+      if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+      }
+
+      // PDF.js transfiere el ArrayBuffer al Web Worker; pasamos una copia (.slice(0))
+      const loadingTask = pdfjsLib.getDocument({ data: binaryBuffer.slice(0) });
+      const pdfDoc = await loadingTask.promise;
+      if (isCancelled) return;
+
+      pdfDocRef.current = pdfDoc;
+      setNumPages(pdfDoc.numPages);
+      const startPage = Math.min(Math.max(1, initialPage || 1), pdfDoc.numPages);
+      setCurrentPage(startPage);
+    }
+
+    initPdf().catch(console.error);
+    return () => {
+      isCancelled = true;
+    };
+  }, [binaryBuffer, initialPage]);
+
+  // Renderizar la página actual cada vez que cambia `currentPage` o `scale`
+  useEffect(() => {
+    let isCancelled = false;
+
+    async function renderCurrentPage() {
+      const pdfDoc = pdfDocRef.current;
+      const canvas = canvasRef.current;
+      if (!pdfDoc || !canvas) return;
+
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel();
+        } catch {}
+      }
+
+      const page = await pdfDoc.getPage(currentPage);
+      if (isCancelled) return;
+
+      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      const viewport = page.getViewport({ scale: scale * dpr });
+
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.style.width = `${viewport.width / dpr}px`;
+      canvas.style.height = `${viewport.height / dpr}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const renderTask = page.render({
+        canvasContext: ctx,
+        viewport,
+      });
+      renderTaskRef.current = renderTask;
+
+      await renderTask.promise;
+      if (isCancelled) return;
+
+      const percent = (currentPage / pdfDoc.numPages) * 100;
+      onLocationChange(String(currentPage), percent, pdfDoc.numPages);
+    }
+
+    renderCurrentPage().catch(() => {});
+    return () => {
+      isCancelled = true;
+    };
+  }, [currentPage, scale, numPages, onLocationChange]);
+
+  const goToPage = useCallback(
+    (targetPage: number) => {
+      if (!pdfDocRef.current) return;
+      const clamped = Math.min(Math.max(1, targetPage), pdfDocRef.current.numPages);
+      setCurrentPage(clamped);
+    },
+    []
+  );
+
+  useEffect(() => {
+    registerJumpHandler((target: string) => {
+      const parsed = parseInt(target, 10);
+      if (!isNaN(parsed)) goToPage(parsed);
+    });
+  }, [goToPage, registerJumpHandler]);
+
+  // Navegación con flechas del teclado en escritorio
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        goToPage(currentPage + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        goToPage(currentPage - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentPage, goToPage]);
+
+  return (
+    <div
+      style={{
+        height: '100%',
+        width: '100%',
+        overflow: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        padding: '24px 16px',
+        position: 'relative',
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        style={{
+          filter: palette.pdfCanvasFilter,
+          boxShadow: '0 10px 30px rgba(0, 0, 0, 0.18)',
+          borderRadius: '4px',
+          maxWidth: '100%',
+          height: 'auto',
+        }}
+      />
+
+      {/* Botones flotantes Anterior / Siguiente para navegación táctil y web */}
+      <div
+        style={{
+          position: 'fixed',
+          bottom: '60px',
+          display: 'flex',
+          gap: '12px',
+          backgroundColor: palette.surface,
+          border: `1px solid ${palette.border}`,
+          padding: '6px 12px',
+          borderRadius: '999px',
+          boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
+        }}
+      >
+        <button
+          onClick={() => goToPage(currentPage - 1)}
+          disabled={currentPage <= 1}
+          style={{
+            padding: '6px 14px',
+            borderRadius: '999px',
+            border: 'none',
+            backgroundColor: currentPage <= 1 ? 'transparent' : palette.accent,
+            color: currentPage <= 1 ? palette.muted : '#FFFFFF',
+            cursor: currentPage <= 1 ? 'not-allowed' : 'pointer',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          ← Anterior
+        </button>
+        <span style={{ alignSelf: 'center', fontSize: '13px', padding: '0 6px' }}>
+          {currentPage} / {numPages}
+        </span>
+        <button
+          onClick={() => goToPage(currentPage + 1)}
+          disabled={currentPage >= numPages}
+          style={{
+            padding: '6px 14px',
+            borderRadius: '999px',
+            border: 'none',
+            backgroundColor: currentPage >= numPages ? 'transparent' : palette.accent,
+            color: currentPage >= numPages ? palette.muted : '#FFFFFF',
+            cursor: currentPage >= numPages ? 'not-allowed' : 'pointer',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          Siguiente →
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 4. SUB-MOTOR 2: EpubRenditionEngine (Renderizado Epub.js con EPUB CFI)
+// ============================================================================
+
+interface EpubRenditionEngineProps {
+  binaryBuffer: ArrayBuffer;
+  initialCfi?: string;
+  theme: ReaderThemeMode;
+  fontSizePercent: number;
+  onLocationChange: (cfi: string, percent: number) => void;
+  onTocLoaded: (chapters: TocChapterItem[]) => void;
+  onTextSelected: (selectedText: string, cfiRange: string) => void;
+  registerJumpHandler: (fn: (targetCfiOrHref: string) => void) => void;
+}
+
+const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
+  binaryBuffer,
+  initialCfi,
+  theme,
+  fontSizePercent,
+  onLocationChange,
+  onTocLoaded,
+  onTextSelected,
+  registerJumpHandler,
+}) => {
+  const viewerContainerRef = useRef<HTMLDivElement | null>(null);
+  const renditionRef = useRef<any>(null);
+  const bookInstanceRef = useRef<any>(null);
+  const palette = THEME_PALETTES[theme];
+
+  // Inicializar Epub.js desde el ArrayBuffer local
+  useEffect(() => {
+    let isMounted = true;
+
+    async function initEpub() {
+      if (!viewerContainerRef.current) return;
+      const ePubModule = await import('epubjs');
+      const ePub = ePubModule.default || (ePubModule as any);
+
+      // Limpiar contenedor previo si existía
+      viewerContainerRef.current.innerHTML = '';
+
+      const bookInstance = ePub(binaryBuffer.slice(0));
+      bookInstanceRef.current = bookInstance;
+
+      const rendition = bookInstance.renderTo(viewerContainerRef.current, {
+        width: '100%',
+        height: '100%',
+        flow: 'paginated',
+        manager: 'default',
+      });
+      renditionRef.current = rendition;
+
+      // Registrar los 3 temas de lectura dentro del iframe de Epub.js
+      rendition.themes.register('light', {
+        body: { background: '#FFFFFF !important', color: '#0F172A !important' },
+      });
+      rendition.themes.register('sepia', {
+        body: { background: '#FAF4E4 !important', color: '#3B2F2F !important' },
+      });
+      rendition.themes.register('dark', {
+        body: { background: '#161E2E !important', color: '#E2E8F0 !important' },
+      });
+      rendition.themes.select(theme);
+      rendition.themes.fontSize(`${fontSizePercent}%`);
+
+      // Cargar tabla de capítulos (TOC)
+      const nav = await bookInstance.loaded.navigation;
+      if (isMounted && nav?.toc) {
+        onTocLoaded(
+          nav.toc.map((item: any, idx: number) => ({
+            id: item.id || String(idx),
+            label: item.label?.trim() || `Capítulo ${idx + 1}`,
+            href: item.href,
+          }))
+        );
+      }
+
+      // Mostrar en el EPUB CFI guardado o al inicio del libro
+      await rendition.display(initialCfi || undefined);
+
+      // Generar mapa de ubicaciones para calcular porcentaje exacto de lectura
+      await bookInstance.ready;
+      await bookInstance.locations.generate(1200);
+
+      // Escuchar cambios de página y emitir `(cfi, progressPercent)`
+      rendition.on('relocated', (location: any) => {
+        if (!isMounted || !location?.start?.cfi) return;
+        const cfi: string = location.start.cfi;
+        const rawFraction = bookInstance.locations.percentageFromCfi(cfi);
+        const percent =
+          typeof rawFraction === 'number' && !isNaN(rawFraction)
+            ? rawFraction * 100
+            : (location.start.percentage || 0) * 100;
+        onLocationChange(cfi, percent);
+      });
+
+      // Escuchar selección de texto para crear subrayados y notas con su CFI exacto
+      rendition.on('selected', (cfiRange: string, contents: any) => {
+        const selection = contents?.window?.getSelection?.();
+        const text = selection?.toString?.().trim();
+        if (text && text.length > 1) {
+          rendition.annotations.highlight(cfiRange, {}, () => {});
+          onTextSelected(text, cfiRange);
+          selection.removeAllRanges();
+        }
+      });
+    }
+
+    initEpub().catch(console.error);
+
+    return () => {
+      isMounted = false;
+      try {
+        bookInstanceRef.current?.destroy?.();
+      } catch {}
+    };
+  }, [binaryBuffer]);
+
+  // Actualizar tema y tamaño de fuente en caliente sin recargar el libro
+  useEffect(() => {
+    if (!renditionRef.current) return;
+    renditionRef.current.themes.select(theme);
+    renditionRef.current.themes.fontSize(`${fontSizePercent}%`);
+  }, [theme, fontSizePercent]);
+
+  useEffect(() => {
+    registerJumpHandler((targetCfiOrHref: string) => {
+      renditionRef.current?.display?.(targetCfiOrHref);
+    });
+  }, [registerJumpHandler]);
+
+  return (
+    <div
+      style={{
+        height: '100%',
+        width: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        position: 'relative',
+      }}
+    >
+      <div
+        ref={viewerContainerRef}
+        style={{
+          flex: 1,
+          width: '100%',
+          maxWidth: '900px',
+          margin: '0 auto',
+          height: '100%',
+          overflow: 'hidden',
+        }}
+      />
+
+      {/* Controles Anterior / Siguiente para pasar página del ePub */}
+      <div
+        style={{
+          position: 'fixed',
+          bottom: '60px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          display: 'flex',
+          gap: '12px',
+          backgroundColor: palette.surface,
+          border: `1px solid ${palette.border}`,
+          padding: '6px 12px',
+          borderRadius: '999px',
+          boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
+        }}
+      >
+        <button
+          onClick={() => renditionRef.current?.prev?.()}
+          style={{
+            padding: '6px 16px',
+            borderRadius: '999px',
+            border: 'none',
+            backgroundColor: palette.accent,
+            color: '#FFFFFF',
+            cursor: 'pointer',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          ← Página anterior
+        </button>
+        <button
+          onClick={() => renditionRef.current?.next?.()}
+          style={{
+            padding: '6px 16px',
+            borderRadius: '999px',
+            border: 'none',
+            backgroundColor: palette.accent,
+            color: '#FFFFFF',
+            cursor: 'pointer',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          Página siguiente →
+        </button>
+      </div>
+    </div>
+  );
+};
