@@ -31,6 +31,19 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Maximize,
+  Menu,
+  Minimize,
+  Minus,
+  Plus,
+  StickyNote,
+  X,
+} from 'lucide-react';
+import {
   CloudProvider,
   LocalAnnotationRecord,
   LocalBookRecord,
@@ -140,14 +153,13 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
     }
     return 105;
   });
-  const [pdfScale, setPdfScale] = useState<number>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = Number(localStorage.getItem('cloud_reader_pdf_scale'));
-      if (saved && !isNaN(saved) && saved >= 0.5 && saved <= 3) return saved;
-    }
-    return 1.25;
-  });
+  // Multiplicador de zoom relativo al ancho de pantalla (1.0 = 100% ajustado al ancho)
+  const [pdfZoomFactor, setPdfZoomFactor] = useState<number>(1.0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
   // Estado de navegación y paneles laterales
   const [currentLocation, setCurrentLocation] = useState<string>('1');
@@ -167,21 +179,33 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
 
   const palette = THEME_PALETTES[theme];
 
-  // Guardar preferencias de tema, tamaño de letra y zoom PDF
+  // Detectar cambio entre vista móvil y escritorio
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobile(mobile);
+      if (!mobile) setIsMobileMenuOpen(false);
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Guardar preferencias de tema y tamaño de letra
   useEffect(() => {
     if (typeof window !== 'undefined') {
       localStorage.setItem('cloud_reader_theme', theme);
       localStorage.setItem('cloud_reader_font_size', String(fontSizePercent));
-      localStorage.setItem('cloud_reader_pdf_scale', String(pdfScale));
     }
-  }, [theme, fontSizePercent, pdfScale]);
+  }, [theme, fontSizePercent]);
 
   // Acciones rápidas de Zoom (PDF o ePub)
   const handleZoomOut = useCallback(() => {
     if (book?.format === 'epub') {
       setFontSizePercent((p) => Math.max(70, p - 10));
     } else {
-      setPdfScale((s) => Math.max(0.5, Number((s - 0.15).toFixed(2))));
+      setPdfZoomFactor((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))));
     }
   }, [book?.format]);
 
@@ -189,7 +213,7 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
     if (book?.format === 'epub') {
       setFontSizePercent((p) => Math.min(200, p + 10));
     } else {
-      setPdfScale((s) => Math.min(3.0, Number((s + 0.15).toFixed(2))));
+      setPdfZoomFactor((z) => Math.min(3.0, Number((z + 0.15).toFixed(2))));
     }
   }, [book?.format]);
 
@@ -197,7 +221,7 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
     if (book?.format === 'epub') {
       setFontSizePercent(105);
     } else {
-      setPdfScale(1.25);
+      setPdfZoomFactor(1.0);
     }
   }, [book?.format]);
 
@@ -212,6 +236,7 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
 
     if (!isFullscreen) {
       setActiveDrawer('none');
+      setIsMobileMenuOpen(false);
       setIsFullscreen(true);
       try {
         const target = (readerContainerRef.current || document.documentElement) as HTMLElement & {
@@ -613,7 +638,8 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
   }
 
   const zoomDisplayLabel =
-    book.format === 'pdf' ? `${Math.round(pdfScale * 100)}%` : `${fontSizePercent}%`;
+    book.format === 'pdf' ? `${Math.round(pdfZoomFactor * 100)}%` : `${fontSizePercent}%`;
+  const currentPdfPageNum = parseInt(currentLocation, 10) || 1;
 
   return (
     <div
@@ -621,150 +647,353 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
       style={{
         backgroundColor: palette.bg,
         color: palette.text,
-        height: '100vh',
-        width: '100vw',
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: '100dvh',
+        width: '100%',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        position: 'fixed',
-        inset: 0,
         zIndex: 50,
       }}
     >
       {/* ====================================================================
-          BARRA SUPERIOR DEL LECTOR (Se oculta en modo Pantalla Completa)
+          BARRA SUPERIOR DEL LECTOR (Responsiva móvil/PC; oculta en Pantalla Completa)
       ==================================================================== */}
       {!isFullscreen && (
         <header
           style={{
-            height: '60px',
+            height: isMobile ? '52px' : '58px',
             backgroundColor: palette.surface,
             borderBottom: `1px solid ${palette.border}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '0 16px',
-            gap: '12px',
+            padding: isMobile ? '0 10px' : '0 16px',
+            gap: isMobile ? '8px' : '12px',
             flexShrink: 0,
+            position: 'relative',
+            zIndex: 30,
           }}
         >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-          <button
-            onClick={handleCloseReader}
-            title="Guardar y volver a la estantería"
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: `1px solid ${palette.border}`,
-              backgroundColor: 'transparent',
-              color: palette.text,
-              cursor: 'pointer',
-              fontSize: '13px',
-              fontWeight: 500,
-            }}
-          >
-            ← Biblioteca
-          </button>
-
-          <div style={{ minWidth: 0 }}>
-            <h1
-              style={{
-                fontSize: '15px',
-                fontWeight: 600,
-                margin: 0,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {book.title}
-            </h1>
-            <span style={{ fontSize: '12px', color: palette.muted }}>
-              {book.format.toUpperCase()} • {book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} •{' '}
-              {book.isCachedOffline ? 'Disponible Offline' : 'En línea'}
-            </span>
-          </div>
-        </div>
-
-        {/* Acciones rápidas: Calificación 1-5 estrellas, Índice, Marcadores y Tema */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Estrellas de calificación rápida */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '2px',
-              padding: '4px 8px',
-              borderRadius: '8px',
-              border: `1px solid ${palette.border}`,
-            }}
-            title="Calificar libro"
-          >
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button
-                key={star}
-                onClick={() => handleRatingChange(star)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: '15px',
-                  color: (book.rating || 0) >= star ? '#F59E0B' : palette.muted,
-                  padding: '0 2px',
-                }}
-              >
-                ★
-              </button>
-            ))}
-          </div>
-
-          {book.format === 'epub' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '12px', minWidth: 0, flex: 1 }}>
             <button
-              onClick={() => setActiveDrawer(activeDrawer === 'toc' ? 'none' : 'toc')}
+              onClick={handleCloseReader}
+              title="Guardar y volver a la biblioteca"
+              aria-label="Volver a la biblioteca"
               style={{
-                padding: '8px 12px',
+                padding: isMobile ? '7px' : '7px 12px',
                 borderRadius: '8px',
                 border: `1px solid ${palette.border}`,
-                backgroundColor: activeDrawer === 'toc' ? palette.accent : 'transparent',
-                color: activeDrawer === 'toc' ? '#FFFFFF' : palette.text,
+                backgroundColor: 'transparent',
+                color: palette.text,
                 cursor: 'pointer',
                 fontSize: '13px',
+                fontWeight: 500,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                flexShrink: 0,
               }}
             >
-              Capítulos ({tocItems.length})
+              <ArrowLeft size={16} />
+              {!isMobile && <span>Biblioteca</span>}
             </button>
+
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <h1
+                style={{
+                  fontSize: isMobile ? '14px' : '15px',
+                  fontWeight: 600,
+                  margin: 0,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {book.title}
+              </h1>
+              {!isMobile && (
+                <span
+                  style={{
+                    fontSize: '12px',
+                    color: palette.muted,
+                    display: 'block',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {book.format.toUpperCase()} • {book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} •{' '}
+                  {book.isCachedOffline ? 'Disponible Offline' : 'En línea'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Acciones rápidas: en escritorio todo visible; en móvil solo Aa + Menú ☰ */}
+          {isMobile ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+              <button
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  setActiveDrawer(activeDrawer === 'settings' ? 'none' : 'settings');
+                }}
+                title="Apariencia y tema"
+                aria-label="Apariencia y tema"
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  border: `1px solid ${activeDrawer === 'settings' ? palette.accent : palette.border}`,
+                  backgroundColor: activeDrawer === 'settings' ? palette.accent : 'transparent',
+                  color: activeDrawer === 'settings' ? '#FFFFFF' : palette.text,
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                }}
+              >
+                Aa
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveDrawer('none');
+                  setIsMobileMenuOpen((prev) => !prev);
+                }}
+                title="Menú del libro"
+                aria-label="Menú del libro"
+                style={{
+                  padding: '7px',
+                  borderRadius: '8px',
+                  border: `1px solid ${isMobileMenuOpen ? palette.accent : palette.border}`,
+                  backgroundColor: isMobileMenuOpen ? palette.accent : 'transparent',
+                  color: isMobileMenuOpen ? '#FFFFFF' : palette.text,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {isMobileMenuOpen ? <X size={17} /> : <Menu size={17} />}
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              {/* Estrellas de calificación rápida */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '2px',
+                  padding: '4px 8px',
+                  borderRadius: '8px',
+                  border: `1px solid ${palette.border}`,
+                }}
+                title="Calificar libro"
+              >
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    onClick={() => handleRatingChange(star)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '15px',
+                      color: (book.rating || 0) >= star ? '#F59E0B' : palette.muted,
+                      padding: '0 2px',
+                    }}
+                  >
+                    ★
+                  </button>
+                ))}
+              </div>
+
+              {book.format === 'epub' && (
+                <button
+                  onClick={() => setActiveDrawer(activeDrawer === 'toc' ? 'none' : 'toc')}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: '8px',
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: activeDrawer === 'toc' ? palette.accent : 'transparent',
+                    color: activeDrawer === 'toc' ? '#FFFFFF' : palette.text,
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Capítulos ({tocItems.length})
+                </button>
+              )}
+
+              <button
+                onClick={() => setActiveDrawer(activeDrawer === 'annotations' ? 'none' : 'annotations')}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: activeDrawer === 'annotations' ? palette.accent : 'transparent',
+                  color: activeDrawer === 'annotations' ? '#FFFFFF' : palette.text,
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Notas ({annotations.length})
+              </button>
+
+              <button
+                onClick={() => setActiveDrawer(activeDrawer === 'settings' ? 'none' : 'settings')}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: activeDrawer === 'settings' ? palette.accent : 'transparent',
+                  color: activeDrawer === 'settings' ? '#FFFFFF' : palette.text,
+                  cursor: 'pointer',
+                  fontSize: '13px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Aa / Tema
+              </button>
+            </div>
           )}
 
-          <button
-            onClick={() => setActiveDrawer(activeDrawer === 'annotations' ? 'none' : 'annotations')}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: `1px solid ${palette.border}`,
-              backgroundColor: activeDrawer === 'annotations' ? palette.accent : 'transparent',
-              color: activeDrawer === 'annotations' ? '#FFFFFF' : palette.text,
-              cursor: 'pointer',
-              fontSize: '13px',
-            }}
-          >
-            Notas ({annotations.length})
-          </button>
+          {/* MENÚ DESPLEGABLE MÓVIL (Info de nube, Calificación, Capítulos, Notas) */}
+          {isMobile && isMobileMenuOpen && (
+            <>
+              <div
+                onClick={() => setIsMobileMenuOpen(false)}
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  top: '52px',
+                  backgroundColor: 'rgba(0, 0, 0, 0.35)',
+                  zIndex: 35,
+                }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '52px',
+                  right: '10px',
+                  width: '260px',
+                  maxWidth: 'calc(100vw - 20px)',
+                  backgroundColor: palette.surface,
+                  border: `1px solid ${palette.border}`,
+                  borderRadius: '12px',
+                  boxShadow: '0 12px 32px rgba(0, 0, 0, 0.25)',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  zIndex: 40,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '12px',
+                    color: palette.muted,
+                    paddingBottom: '8px',
+                    borderBottom: `1px solid ${palette.border}`,
+                  }}
+                >
+                  {book.format.toUpperCase()} • {book.provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} •{' '}
+                  {book.isCachedOffline ? 'Offline' : 'En línea'}
+                </div>
 
-          <button
-            onClick={() => setActiveDrawer(activeDrawer === 'settings' ? 'none' : 'settings')}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: `1px solid ${palette.border}`,
-              backgroundColor: activeDrawer === 'settings' ? palette.accent : 'transparent',
-              color: activeDrawer === 'settings' ? '#FFFFFF' : palette.text,
-              cursor: 'pointer',
-              fontSize: '13px',
-            }}
-          >
-            Aa / Tema
-          </button>
-        </div>
+                {/* Calificación 1-5 estrellas */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '4px 2px',
+                  }}
+                >
+                  <span style={{ fontSize: '13px', color: palette.text, fontWeight: 500 }}>
+                    Calificación
+                  </span>
+                  <div style={{ display: 'flex', gap: '4px' }}>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        onClick={() => handleRatingChange(star)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontSize: '18px',
+                          color: (book.rating || 0) >= star ? '#F59E0B' : palette.muted,
+                          padding: '0 2px',
+                        }}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {book.format === 'epub' && (
+                  <button
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setActiveDrawer('toc');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      width: '100%',
+                      padding: '10px',
+                      borderRadius: '8px',
+                      border: `1px solid ${palette.border}`,
+                      backgroundColor: 'transparent',
+                      color: palette.text,
+                      cursor: 'pointer',
+                      fontSize: '13px',
+                      fontWeight: 500,
+                      textAlign: 'left',
+                    }}
+                  >
+                    <BookOpen size={16} />
+                    <span>Capítulos ({tocItems.length})</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setActiveDrawer('annotations');
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '8px',
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: 'transparent',
+                    color: palette.text,
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    textAlign: 'left',
+                  }}
+                >
+                  <StickyNote size={16} />
+                  <span>Notas y marcadores ({annotations.length})</span>
+                </button>
+              </div>
+            </>
+          )}
         </header>
       )}
 
@@ -840,9 +1069,10 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
             <PdfCanvasEngine
               binaryBuffer={binaryBuffer}
               initialPage={parseInt(book.lastLocation, 10) || 1}
-              scale={pdfScale}
+              zoomFactor={pdfZoomFactor}
               theme={theme}
               isFullscreen={isFullscreen}
+              isMobile={isMobile}
               onLocationChange={handleLocationUpdate}
               registerJumpHandler={(fn) => {
                 jumpToLocationRef.current = fn;
@@ -875,22 +1105,65 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
           )}
         </main>
 
-        {/* PANEL LATERAL DESPLEGABLE (Se oculta en modo Pantalla Completa) */}
+        {/* PANEL LATERAL DESPLEGABLE (En móvil superpuesto; oculto en Pantalla Completa) */}
         {!isFullscreen && activeDrawer !== 'none' && (
-          <aside
-            style={{
-              width: '320px',
-              maxWidth: '85vw',
-              height: '100%',
-              backgroundColor: palette.surface,
-              borderLeft: `1px solid ${palette.border}`,
-              padding: '16px',
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '16px',
-            }}
-          >
+          <>
+            {isMobile && (
+              <div
+                onClick={() => setActiveDrawer('none')}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  backgroundColor: 'rgba(0, 0, 0, 0.35)',
+                  zIndex: 20,
+                }}
+              />
+            )}
+            <aside
+              style={{
+                width: '320px',
+                maxWidth: '85vw',
+                height: '100%',
+                backgroundColor: palette.surface,
+                borderLeft: `1px solid ${palette.border}`,
+                padding: '16px',
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+                boxSizing: 'border-box',
+                ...(isMobile
+                  ? {
+                      position: 'absolute',
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      zIndex: 25,
+                      boxShadow: '-8px 0 24px rgba(0, 0, 0, 0.22)',
+                    }
+                  : {}),
+              }}
+            >
+              {isMobile && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '-8px' }}>
+                  <button
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Cerrar panel"
+                    style={{
+                      background: 'none',
+                      border: `1px solid ${palette.border}`,
+                      borderRadius: '8px',
+                      color: palette.text,
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
             {activeDrawer === 'settings' && (
               <div>
                 <h3 style={{ fontSize: '15px', fontWeight: 600, marginBottom: '12px' }}>
@@ -974,11 +1247,11 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
                         marginBottom: '8px',
                       }}
                     >
-                      Zoom del PDF ({Math.round(pdfScale * 100)}%)
+                      Zoom del PDF ({Math.round(pdfZoomFactor * 100)}%)
                     </label>
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <button
-                        onClick={() => setPdfScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
+                        onClick={handleZoomOut}
                         style={{
                           flex: 1,
                           padding: '8px',
@@ -992,7 +1265,21 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
                         Zoom -
                       </button>
                       <button
-                        onClick={() => setPdfScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))}
+                        onClick={handleZoomReset}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          border: `1px solid ${palette.border}`,
+                          background: 'transparent',
+                          color: palette.text,
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                        }}
+                      >
+                        Ajustar
+                      </button>
+                      <button
+                        onClick={handleZoomIn}
                         style={{
                           flex: 1,
                           padding: '8px',
@@ -1167,106 +1454,85 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
                 </div>
               </div>
             )}
-          </aside>
+            </aside>
+          </>
         )}
       </div>
 
       {/* ====================================================================
-          BARRA INFERIOR DE PROGRESO + ZOOM IN/OUT + PANTALLA COMPLETA
+          BARRA INFERIOR DE NAVEGACIÓN (Progreso + Zoom + Fullscreen + Flechas a la derecha)
       ==================================================================== */}
       <footer
         style={{
-          minHeight: '48px',
           backgroundColor: palette.surface,
           borderTop: `1px solid ${palette.border}`,
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '6px 12px',
-          gap: '10px',
-          flexWrap: 'wrap',
-          fontSize: '12px',
-          color: palette.muted,
+          flexDirection: 'column',
           flexShrink: 0,
+          zIndex: 30,
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
       >
-        {/* Izquierda: Página actual (+ flechas compactas en modo pantalla completa) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          {isFullscreen && (
-            <button
-              onClick={() => pageNavRef.current?.prev()}
-              title="Página anterior"
-              aria-label="Página anterior"
-              style={{
-                padding: '4px 9px',
-                borderRadius: '6px',
-                border: `1px solid ${palette.border}`,
-                backgroundColor: 'transparent',
-                color: palette.text,
-                cursor: 'pointer',
-                fontSize: '13px',
-                fontWeight: 600,
-                lineHeight: 1,
-              }}
-            >
-              ←
-            </button>
-          )}
-          <span style={{ whiteSpace: 'nowrap' }}>
-            {book.format === 'pdf'
-              ? `Pág. ${currentLocation} / ${totalPages}`
-              : 'ePub'}
-          </span>
-          {isFullscreen && (
-            <button
-              onClick={() => pageNavRef.current?.next()}
-              title="Página siguiente"
-              aria-label="Página siguiente"
-              style={{
-                padding: '4px 9px',
-                borderRadius: '6px',
-                border: `1px solid ${palette.border}`,
-                backgroundColor: 'transparent',
-                color: palette.text,
-                cursor: 'pointer',
-                fontSize: '13px',
-                fontWeight: 600,
-                lineHeight: 1,
-              }}
-            >
-              →
-            </button>
-          )}
-        </div>
-
-        {/* Centro: Barra de progreso y porcentaje */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 120px', maxWidth: '280px' }}>
+        {/* Barra fina de progreso a todo lo ancho */}
+        <div
+          style={{
+            width: '100%',
+            height: '3px',
+            backgroundColor: palette.border,
+            overflow: 'hidden',
+          }}
+        >
           <div
             style={{
-              flex: 1,
-              minWidth: '60px',
-              height: '6px',
-              backgroundColor: palette.border,
-              borderRadius: '999px',
-              overflow: 'hidden',
+              width: `${progressPercent}%`,
+              height: '100%',
+              backgroundColor: palette.accent,
+              transition: 'width 0.2s ease',
             }}
-          >
-            <div
-              style={{
-                width: `${progressPercent}%`,
-                height: '100%',
-                backgroundColor: palette.accent,
-                transition: 'width 0.2s ease',
-              }}
-            />
-          </div>
-          <span style={{ fontWeight: 600, color: palette.text, whiteSpace: 'nowrap' }}>
-            {progressPercent}%
-          </span>
+          />
         </div>
 
-        {/* Derecha: Zoom Out / % / Zoom In + Botón de Pantalla Completa */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        {/* Fila única compacta: Progreso (izq) | Zoom (centro) | Fullscreen + Flechas ‹ › (der, pulgar derecho) */}
+        <div
+          style={{
+            height: '48px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: isMobile ? '0 8px' : '0 16px',
+            gap: isMobile ? '6px' : '12px',
+            fontSize: '12px',
+            color: palette.muted,
+          }}
+        >
+          {/* Izquierda: Página / Porcentaje */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              minWidth: 0,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {book.format === 'pdf' ? (
+              <>
+                <span style={{ color: palette.text, fontWeight: 600 }}>
+                  {currentLocation}/{totalPages}
+                </span>
+                {!isMobile && <span>•</span>}
+                <span style={{ fontSize: isMobile ? '11px' : '12px' }}>
+                  {Math.round(progressPercent)}%
+                </span>
+              </>
+            ) : (
+              <span style={{ color: palette.text, fontWeight: 600 }}>
+                {progressPercent.toFixed(isMobile ? 1 : 2)}%
+              </span>
+            )}
+          </div>
+
+          {/* Centro: Zoom Out / % (reset) / Zoom In */}
           <div
             style={{
               display: 'flex',
@@ -1274,38 +1540,41 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
               border: `1px solid ${palette.border}`,
               borderRadius: '8px',
               overflow: 'hidden',
+              flexShrink: 0,
             }}
           >
             <button
               onClick={handleZoomOut}
               title="Alejar (tecla -)"
-              aria-label="Zoom out"
+              aria-label="Alejar"
               style={{
-                padding: '5px 10px',
+                width: '32px',
+                height: '32px',
                 border: 'none',
                 borderRight: `1px solid ${palette.border}`,
                 backgroundColor: 'transparent',
                 color: palette.text,
                 cursor: 'pointer',
-                fontSize: '15px',
-                fontWeight: 700,
-                lineHeight: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              −
+              <Minus size={14} />
             </button>
             <button
               onClick={handleZoomReset}
-              title="Restablecer zoom (tecla 0)"
+              title="Restablecer zoom / ajustar a pantalla (tecla 0)"
               style={{
-                padding: '5px 8px',
+                height: '32px',
+                padding: '0 6px',
                 border: 'none',
                 backgroundColor: 'transparent',
                 color: palette.text,
                 cursor: 'pointer',
-                fontSize: '12px',
+                fontSize: '11px',
                 fontWeight: 600,
-                minWidth: '48px',
+                minWidth: '42px',
                 textAlign: 'center',
               }}
             >
@@ -1314,45 +1583,105 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
             <button
               onClick={handleZoomIn}
               title="Acercar (tecla +)"
-              aria-label="Zoom in"
+              aria-label="Acercar"
               style={{
-                padding: '5px 10px',
+                width: '32px',
+                height: '32px',
                 border: 'none',
                 borderLeft: `1px solid ${palette.border}`,
                 backgroundColor: 'transparent',
                 color: palette.text,
                 cursor: 'pointer',
-                fontSize: '15px',
-                fontWeight: 700,
-                lineHeight: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              +
+              <Plus size={14} />
             </button>
           </div>
 
-          <button
-            onClick={toggleFullscreen}
-            title={isFullscreen ? 'Salir de pantalla completa (Esc / F11)' : 'Pantalla completa (F / F11)'}
-            aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '8px',
-              border: `1px solid ${isFullscreen ? palette.accent : palette.border}`,
-              backgroundColor: isFullscreen ? palette.accent : 'transparent',
-              color: isFullscreen ? '#FFFFFF' : palette.text,
-              cursor: 'pointer',
-              fontSize: '12px',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <span style={{ fontSize: '14px', lineHeight: 1 }}>{isFullscreen ? '✕' : '⛶'}</span>
-            <span>{isFullscreen ? 'Salir' : 'Pantalla completa'}</span>
-          </button>
+          {/* Derecha: Icono de Pantalla Completa (sin texto) + Flechas Anterior / Siguiente para pulgar derecho */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <button
+              onClick={toggleFullscreen}
+              title={isFullscreen ? 'Salir de pantalla completa (Esc / F11)' : 'Pantalla completa (F / F11)'}
+              aria-label={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                border: `1px solid ${isFullscreen ? palette.accent : palette.border}`,
+                backgroundColor: isFullscreen ? palette.accent : 'transparent',
+                color: isFullscreen ? '#FFFFFF' : palette.text,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
+            </button>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <button
+                onClick={() => pageNavRef.current?.prev()}
+                disabled={book.format === 'pdf' && currentPdfPageNum <= 1}
+                title="Página anterior"
+                aria-label="Página anterior"
+                style={{
+                  width: '38px',
+                  height: '34px',
+                  borderRadius: '8px',
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: 'transparent',
+                  color:
+                    book.format === 'pdf' && currentPdfPageNum <= 1
+                      ? palette.muted
+                      : palette.text,
+                  opacity: book.format === 'pdf' && currentPdfPageNum <= 1 ? 0.45 : 1,
+                  cursor:
+                    book.format === 'pdf' && currentPdfPageNum <= 1
+                      ? 'not-allowed'
+                      : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <ChevronLeft size={19} />
+              </button>
+              <button
+                onClick={() => pageNavRef.current?.next()}
+                disabled={book.format === 'pdf' && currentPdfPageNum >= totalPages}
+                title="Página siguiente"
+                aria-label="Página siguiente"
+                style={{
+                  width: '38px',
+                  height: '34px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor:
+                    book.format === 'pdf' && currentPdfPageNum >= totalPages
+                      ? palette.border
+                      : palette.accent,
+                  color:
+                    book.format === 'pdf' && currentPdfPageNum >= totalPages
+                      ? palette.muted
+                      : '#FFFFFF',
+                  cursor:
+                    book.format === 'pdf' && currentPdfPageNum >= totalPages
+                      ? 'not-allowed'
+                      : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <ChevronRight size={19} />
+              </button>
+            </div>
+          </div>
         </div>
       </footer>
     </div>
@@ -1366,9 +1695,10 @@ export const UnifiedBookReader: React.FC<UnifiedBookReaderProps> = ({
 interface PdfCanvasEngineProps {
   binaryBuffer: ArrayBuffer;
   initialPage: number;
-  scale: number;
+  zoomFactor: number;
   theme: ReaderThemeMode;
   isFullscreen: boolean;
+  isMobile: boolean;
   onLocationChange: (pageString: string, percent: number, totalPages: number) => void;
   registerJumpHandler: (fn: (targetPage: string) => void) => void;
   registerNavHandlers: (handlers: { prev: () => void; next: () => void }) => void;
@@ -1377,20 +1707,44 @@ interface PdfCanvasEngineProps {
 const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
   binaryBuffer,
   initialPage,
-  scale,
+  zoomFactor,
   theme,
   isFullscreen,
+  isMobile,
   onLocationChange,
   registerJumpHandler,
   registerNavHandlers,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<any>(null);
   const renderTaskRef = useRef<any>(null);
 
   const [currentPage, setCurrentPage] = useState<number>(initialPage || 1);
   const [numPages, setNumPages] = useState<number>(1);
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 800
+  );
   const palette = THEME_PALETTES[theme];
+
+  // Medir ancho real del contenedor (rotación móvil, fullscreen, paneles laterales)
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateWidth = () => {
+      if (el.clientWidth > 0) setContainerWidth(el.clientWidth);
+    };
+    updateWidth();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateWidth);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [isFullscreen]);
 
   // Cargar documento binario en PDF.js
   useEffect(() => {
@@ -1419,7 +1773,7 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
     };
   }, [binaryBuffer, initialPage]);
 
-  // Renderizar la página actual cada vez que cambia `currentPage` o `scale`
+  // Renderizar la página actual ajustada automáticamente al ancho + zoomFactor
   useEffect(() => {
     let isCancelled = false;
 
@@ -1437,8 +1791,15 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
       const page = await pdfDoc.getPage(currentPage);
       if (isCancelled) return;
 
+      const unscaledViewport = page.getViewport({ scale: 1 });
+      const horizPadding = isMobile ? 16 : 32;
+      const availableWidth = Math.max(240, containerWidth - horizPadding);
+      const fitScale = availableWidth / unscaledViewport.width;
+      const baseScale = isMobile ? fitScale : Math.min(fitScale, 1.35);
+      const effectiveScale = Math.max(0.3, baseScale * zoomFactor);
+
       const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-      const viewport = page.getViewport({ scale: scale * dpr });
+      const viewport = page.getViewport({ scale: effectiveScale * dpr });
 
       canvas.width = viewport.width;
       canvas.height = viewport.height;
@@ -1465,13 +1826,16 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [currentPage, scale, numPages, onLocationChange]);
+  }, [currentPage, zoomFactor, numPages, containerWidth, isMobile, onLocationChange]);
 
   const goToPage = useCallback(
     (targetPage: number) => {
       if (!pdfDocRef.current) return;
       const clamped = Math.min(Math.max(1, targetPage), pdfDocRef.current.numPages);
       setCurrentPage(clamped);
+      if (containerRef.current) {
+        containerRef.current.scrollTop = 0;
+      }
     },
     []
   );
@@ -1493,6 +1857,8 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
   // Navegación con flechas del teclado en escritorio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         goToPage(currentPage + 1);
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
@@ -1505,13 +1871,14 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
 
   return (
     <div
+      ref={containerRef}
       style={{
         height: '100%',
         width: '100%',
         overflow: 'auto',
         display: 'flex',
         flexDirection: 'column',
-        padding: isFullscreen ? '8px 8px' : '24px 16px 76px',
+        padding: isFullscreen ? '8px' : isMobile ? '10px 8px' : '20px 16px',
         position: 'relative',
         boxSizing: 'border-box',
       }}
@@ -1520,68 +1887,13 @@ const PdfCanvasEngine: React.FC<PdfCanvasEngineProps> = ({
         ref={canvasRef}
         style={{
           filter: palette.pdfCanvasFilter,
-          boxShadow: '0 10px 30px rgba(0, 0, 0, 0.18)',
+          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.16)',
           borderRadius: '4px',
           flexShrink: 0,
           display: 'block',
           margin: '0 auto',
         }}
       />
-
-      {/* Botones flotantes Anterior / Siguiente (se ocultan en modo pantalla completa) */}
-      {!isFullscreen && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '64px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            display: 'flex',
-            gap: '12px',
-            backgroundColor: palette.surface,
-            border: `1px solid ${palette.border}`,
-            padding: '6px 12px',
-            borderRadius: '999px',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
-          }}
-        >
-          <button
-            onClick={() => goToPage(currentPage - 1)}
-            disabled={currentPage <= 1}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '999px',
-              border: 'none',
-              backgroundColor: currentPage <= 1 ? 'transparent' : palette.accent,
-              color: currentPage <= 1 ? palette.muted : '#FFFFFF',
-              cursor: currentPage <= 1 ? 'not-allowed' : 'pointer',
-              fontSize: '13px',
-              fontWeight: 500,
-            }}
-          >
-            ← Anterior
-          </button>
-          <span style={{ alignSelf: 'center', fontSize: '13px', padding: '0 6px' }}>
-            {currentPage} / {numPages}
-          </span>
-          <button
-            onClick={() => goToPage(currentPage + 1)}
-            disabled={currentPage >= numPages}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '999px',
-              border: 'none',
-              backgroundColor: currentPage >= numPages ? 'transparent' : palette.accent,
-              color: currentPage >= numPages ? palette.muted : '#FFFFFF',
-              cursor: currentPage >= numPages ? 'not-allowed' : 'pointer',
-              fontSize: '13px',
-              fontWeight: 500,
-            }}
-          >
-            Siguiente →
-          </button>
-        </div>
-      )}
     </div>
   );
 };
@@ -1603,6 +1915,41 @@ interface EpubRenditionEngineProps {
   registerNavHandlers: (handlers: { prev: () => void; next: () => void }) => void;
 }
 
+const EPUB_THEME_STYLES: Record<ReaderThemeMode, { bg: string; text: string; link: string }> = {
+  light: { bg: '#FFFFFF', text: '#0F172A', link: '#2563EB' },
+  sepia: { bg: '#FAF4E4', text: '#3B2F2F', link: '#9A3412' },
+  dark: { bg: '#161E2E', text: '#E2E8F0', link: '#93C5FD' },
+};
+
+function injectEpubThemeStyle(doc: Document | null | undefined, mode: ReaderThemeMode): void {
+  if (!doc || !doc.head) return;
+  const colors = EPUB_THEME_STYLES[mode];
+  const styleId = 'cloud-reader-epub-theme-override';
+  let styleEl = doc.getElementById(styleId) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement('style');
+    styleEl.id = styleId;
+    doc.head.appendChild(styleEl);
+  }
+  styleEl.textContent = `
+    html, body {
+      background-color: ${colors.bg} !important;
+      background: ${colors.bg} !important;
+      color: ${colors.text} !important;
+    }
+    body, body * {
+      color: ${colors.text} !important;
+      background-color: transparent !important;
+    }
+    a, a * {
+      color: ${colors.link} !important;
+    }
+    img, svg, canvas, video {
+      background-color: transparent !important;
+    }
+  `;
+}
+
 const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
   binaryBuffer,
   initialCfi,
@@ -1618,7 +1965,8 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
   const viewerContainerRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<any>(null);
   const bookInstanceRef = useRef<any>(null);
-  const palette = THEME_PALETTES[theme];
+  const themeRef = useRef<ReaderThemeMode>(theme);
+  themeRef.current = theme;
 
   // Inicializar Epub.js desde el ArrayBuffer local
   useEffect(() => {
@@ -1643,17 +1991,26 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
       });
       renditionRef.current = rendition;
 
-      // Registrar los 3 temas de lectura dentro del iframe de Epub.js
-      rendition.themes.register('light', {
-        body: { background: '#FFFFFF !important', color: '#0F172A !important' },
+      // Registrar los 3 temas de lectura con selectores completos dentro del iframe de Epub.js
+      (['light', 'sepia', 'dark'] as ReaderThemeMode[]).forEach((mode) => {
+        const c = EPUB_THEME_STYLES[mode];
+        rendition.themes.register(mode, {
+          html: { background: `${c.bg} !important`, color: `${c.text} !important` },
+          body: { background: `${c.bg} !important`, color: `${c.text} !important` },
+          'p, div, span, li, td, th, blockquote, h1, h2, h3, h4, h5, h6': {
+            color: `${c.text} !important`,
+            'background-color': 'transparent !important',
+          },
+          a: { color: `${c.link} !important` },
+        });
       });
-      rendition.themes.register('sepia', {
-        body: { background: '#FAF4E4 !important', color: '#3B2F2F !important' },
+
+      // Hook en cada capítulo cargado para forzar contraste sobre estilos embebidos del ePub
+      rendition.hooks.content.register((contents: any) => {
+        injectEpubThemeStyle(contents?.document, themeRef.current);
       });
-      rendition.themes.register('dark', {
-        body: { background: '#161E2E !important', color: '#E2E8F0 !important' },
-      });
-      rendition.themes.select(theme);
+
+      rendition.themes.select(themeRef.current);
       rendition.themes.fontSize(`${fontSizePercent}%`);
 
       // Cargar tabla de capítulos (TOC)
@@ -1697,6 +2054,15 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
           selection.removeAllRanges();
         }
       });
+
+      // Navegación con flechas dentro del iframe del ePub en escritorio
+      rendition.on('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+          rendition.next();
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          rendition.prev();
+        }
+      });
     }
 
     initEpub().catch(console.error);
@@ -1709,11 +2075,19 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
     };
   }, [binaryBuffer]);
 
-  // Actualizar tema y tamaño de fuente en caliente sin recargar el libro
+  // Actualizar tema y tamaño de fuente en caliente en todas las secciones cargadas
   useEffect(() => {
-    if (!renditionRef.current) return;
-    renditionRef.current.themes.select(theme);
-    renditionRef.current.themes.fontSize(`${fontSizePercent}%`);
+    const rendition = renditionRef.current;
+    if (!rendition) return;
+    rendition.themes.select(theme);
+    rendition.themes.fontSize(`${fontSizePercent}%`);
+    try {
+      const mountedContents = rendition.getContents?.() || [];
+      const list = Array.isArray(mountedContents) ? mountedContents : [mountedContents];
+      for (const content of list) {
+        injectEpubThemeStyle(content?.document, theme);
+      }
+    } catch {}
   }, [theme, fontSizePercent]);
 
   useEffect(() => {
@@ -1728,6 +2102,21 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
       next: () => renditionRef.current?.next?.(),
     });
   }, [registerNavHandlers]);
+
+  // Navegación con flechas en el documento principal (fuera del iframe)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        renditionRef.current?.next?.();
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        renditionRef.current?.prev?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Redimensionar el iframe de Epub.js al entrar o salir de pantalla completa
   useEffect(() => {
@@ -1760,56 +2149,6 @@ const EpubRenditionEngine: React.FC<EpubRenditionEngineProps> = ({
           overflow: 'hidden',
         }}
       />
-
-      {/* Controles Anterior / Siguiente para pasar página del ePub (se ocultan en pantalla completa) */}
-      {!isFullscreen && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '64px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            display: 'flex',
-            gap: '12px',
-            backgroundColor: palette.surface,
-            border: `1px solid ${palette.border}`,
-            padding: '6px 12px',
-            borderRadius: '999px',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.15)',
-          }}
-        >
-          <button
-            onClick={() => renditionRef.current?.prev?.()}
-            style={{
-              padding: '6px 16px',
-              borderRadius: '999px',
-              border: 'none',
-              backgroundColor: palette.accent,
-              color: '#FFFFFF',
-              cursor: 'pointer',
-              fontSize: '13px',
-              fontWeight: 500,
-            }}
-          >
-            ← Página anterior
-          </button>
-          <button
-            onClick={() => renditionRef.current?.next?.()}
-            style={{
-              padding: '6px 16px',
-              borderRadius: '999px',
-              border: 'none',
-              backgroundColor: palette.accent,
-              color: '#FFFFFF',
-              cursor: 'pointer',
-              fontSize: '13px',
-              fontWeight: 500,
-            }}
-          >
-            Página siguiente →
-          </button>
-        </div>
-      )}
     </div>
   );
 };
