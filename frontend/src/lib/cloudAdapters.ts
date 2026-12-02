@@ -220,10 +220,16 @@ export class PkceOAuthManager {
     let res: Response;
 
     if (provider === 'gdrive') {
-      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
-      res = await fetch(`${apiBaseUrl}/api/oauth/gdrive/token`, {
+      const jwt = this.getBackendJwt();
+      if (!jwt) {
+        throw new Error('Debes iniciar sesión en el lector antes de vincular Google Drive.');
+      }
+      res = await fetch(`${this.getApiBaseUrl()}/api/oauth/gdrive/token`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${jwt}`,
+        },
         body: JSON.stringify({
           grant_type: 'authorization_code',
           code,
@@ -271,6 +277,8 @@ export class PkceOAuthManager {
     }
 
     this.saveTokens(provider, stored);
+    await this.syncTokensToBackend(provider, stored);
+
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem(`${this.storagePrefix}verifier_${state}`);
     }
@@ -278,24 +286,131 @@ export class PkceOAuthManager {
   }
 
   /**
+   * Sincroniza las conexiones OAuth entre dispositivos:
+   * - Sube al backend cualquier token local que aún no exista en PostgreSQL (migración transparente).
+   * - Descarga del backend tokens frescos para proveedores conectados desde otro dispositivo (ej. PC -> Celular).
+   */
+  async hydrateFromBackend(): Promise<void> {
+    const jwt = this.getBackendJwt();
+    if (!jwt) return;
+
+    try {
+      const res: Response = await fetch(`${this.getApiBaseUrl()}/api/oauth/connections`, {
+        headers: { Authorization: `Bearer ${jwt}` },
+      });
+      if (!res.ok) return;
+
+      const data: { connections?: Array<{ provider: CloudProvider }> } = await res.json();
+      const remoteProviders = new Set<CloudProvider>(
+        (data.connections || []).map((c) => c.provider)
+      );
+
+      for (const provider of ['gdrive', 'onedrive'] as CloudProvider[]) {
+        const local = this.getStoredTokens(provider);
+        if (remoteProviders.has(provider)) {
+          if (!local || Date.now() >= local.expiresAt) {
+            await this.fetchTokenFromBackend(provider);
+          }
+        } else if (local?.accessToken) {
+          await this.syncTokensToBackend(provider, local);
+        }
+      }
+    } catch {
+      // Si el usuario está offline, continúa con el caché local
+    }
+  }
+
+  async syncTokensToBackend(provider: CloudProvider, tokens: StoredOAuthTokens): Promise<void> {
+    const jwt = this.getBackendJwt();
+    if (!jwt) return;
+
+    try {
+      await fetch(`${this.getApiBaseUrl()}/api/oauth/connections/${provider}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${jwt}`,
+        },
+        body: JSON.stringify({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken || null,
+          expiresAt: tokens.expiresAt,
+          accountEmail: tokens.accountEmail || null,
+          accountName: tokens.accountName || null,
+        }),
+      });
+    } catch {
+      // No bloquear la vinculación local si falla la red temporalmente
+    }
+  }
+
+  async fetchTokenFromBackend(provider: CloudProvider): Promise<StoredOAuthTokens | null> {
+    const jwt = this.getBackendJwt();
+    if (!jwt) return null;
+
+    try {
+      const res: Response = await fetch(
+        `${this.getApiBaseUrl()}/api/oauth/connections/${provider}/token`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${jwt}`,
+          },
+          body: JSON.stringify({
+            clientId: this.configs[provider].clientId || undefined,
+          }),
+        }
+      );
+
+      if (!res.ok) return null;
+
+      const data: {
+        accessToken: string;
+        expiresAt: number;
+        accountEmail?: string;
+        accountName?: string;
+      } = await res.json();
+
+      const current = this.getStoredTokens(provider);
+      const synced: StoredOAuthTokens = {
+        provider,
+        accessToken: data.accessToken,
+        refreshToken: current?.refreshToken,
+        expiresAt: data.expiresAt,
+        accountEmail: data.accountEmail || current?.accountEmail,
+        accountName: data.accountName || current?.accountName,
+      };
+      this.saveTokens(provider, synced);
+      return synced;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * 3. Obtiene un `access_token` válido para OneDrive o Google Drive.
-   * Si está por expirar y hay `refresh_token`, lo renueva automáticamente.
+   * Si no existe localmente o expiró, consulta automáticamente al backend
+   * (sincronización entre dispositivos + renovación segura con refresh_token).
    */
   async getValidAccessToken(provider: CloudProvider): Promise<string> {
     const stored = this.getStoredTokens(provider);
-    if (!stored) {
-      throw new Error(`La cuenta de ${provider} no está conectada. Inicia sesión primero.`);
-    }
-
-    if (Date.now() < stored.expiresAt) {
+    if (stored && Date.now() < stored.expiresAt) {
       return stored.accessToken;
     }
 
-    if (!stored.refreshToken) {
-      throw new Error(`La sesión de ${provider} expiró. Por favor vuelve a vincular tu cuenta.`);
+    // Intentar obtener / renovar token sincronizado desde el backend (funciona en celular, tablet, PC)
+    const fromBackend = await this.fetchTokenFromBackend(provider);
+    if (fromBackend && fromBackend.accessToken) {
+      return fromBackend.accessToken;
     }
 
-    return this.refreshAccessToken(provider, stored.refreshToken);
+    if (stored?.refreshToken) {
+      return this.refreshAccessToken(provider, stored.refreshToken);
+    }
+
+    const label = provider === 'onedrive' ? 'OneDrive' : 'Google Drive';
+    throw new Error(`La cuenta de ${label} no está conectada. Vincula tu cuenta desde la biblioteca.`);
   }
 
   private async refreshAccessToken(provider: CloudProvider, refreshToken: string): Promise<string> {
@@ -303,10 +418,13 @@ export class PkceOAuthManager {
     let res: Response;
 
     if (provider === 'gdrive') {
-      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
-      res = await fetch(`${apiBaseUrl}/api/oauth/gdrive/token`, {
+      const jwt = this.getBackendJwt();
+      res = await fetch(`${this.getApiBaseUrl()}/api/oauth/gdrive/token`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
+        },
         body: JSON.stringify({
           grant_type: 'refresh_token',
           refresh_token: refreshToken,
@@ -328,7 +446,7 @@ export class PkceOAuthManager {
     }
 
     if (!res.ok) {
-      this.disconnectProvider(provider);
+      this.disconnectProvider(provider, false);
       throw new Error(`No se pudo renovar la sesión de ${provider}. Vuelve a iniciar sesión.`);
     }
 
@@ -344,7 +462,17 @@ export class PkceOAuthManager {
     };
 
     this.saveTokens(provider, updated);
+    await this.syncTokensToBackend(provider, updated);
     return updated.accessToken;
+  }
+
+  private getApiBaseUrl(): string {
+    return (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
+  }
+
+  private getBackendJwt(): string | null {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem('cloud_reader_backend_jwt');
   }
 
   private async fetchAccountProfile(
@@ -390,9 +518,24 @@ export class PkceOAuthManager {
     }
   }
 
-  disconnectProvider(provider: CloudProvider): void {
+  disconnectProvider(provider: CloudProvider, syncRemote = false): void {
     if (typeof window === 'undefined') return;
     localStorage.removeItem(`${this.storagePrefix}tokens_${provider}`);
+    if (syncRemote) {
+      const jwt = this.getBackendJwt();
+      if (jwt) {
+        fetch(`${this.getApiBaseUrl()}/api/oauth/connections/${provider}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${jwt}` },
+        }).catch(() => {});
+      }
+    }
+  }
+
+  clearAllLocalTokens(): void {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem(`${this.storagePrefix}tokens_onedrive`);
+    localStorage.removeItem(`${this.storagePrefix}tokens_gdrive`);
   }
 }
 

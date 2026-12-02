@@ -12,11 +12,11 @@ export default function OAuthCallbackPage() {
       try {
         const tokens = await oauthManager.handleRedirectCallback(window.location.href);
         setStatusText(
-          `Cuenta de ${tokens.provider === 'onedrive' ? 'Microsoft OneDrive' : 'Google Drive'} conectada (${tokens.accountEmail || 'OK'}). Redirigiendo a tu biblioteca...`
+          `Cuenta de ${tokens.provider === 'onedrive' ? 'Microsoft OneDrive' : 'Google Drive'} conectada (${tokens.accountEmail || 'OK'}). Abriendo selector de carpetas...`
         );
         setTimeout(() => {
-          window.location.href = '/';
-        }, 1200);
+          window.location.href = `/?openPicker=${encodeURIComponent(tokens.provider)}`;
+        }, 900);
       } catch (err: any) {
         setErrorText(err?.message || 'Error al procesar el retorno de autenticación OAuth.');
       }

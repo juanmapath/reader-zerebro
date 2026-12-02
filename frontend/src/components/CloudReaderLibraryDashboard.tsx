@@ -108,6 +108,8 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
   const [activeReadingBookId, setActiveReadingBookId] = useState<string | null>(null);
   const [editingBook, setEditingBook] = useState<LocalBookRecord | null>(null);
   const [isFolderPickerOpen, setIsFolderPickerOpen] = useState<boolean>(false);
+  const [folderPickerInitialProvider, setFolderPickerInitialProvider] = useState<CloudProvider>('gdrive');
+  const [pendingOpenFolderPicker, setPendingOpenFolderPicker] = useState<boolean>(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [activeConflict, setActiveConflict] = useState<ServerConflictPayload | null>(null);
 
@@ -116,6 +118,21 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
   useEffect(() => {
     tokenRef.current = backendToken;
   }, [backendToken]);
+
+  const handleRequestOpenFolderPicker = useCallback(
+    (preferredProvider?: CloudProvider) => {
+      if (preferredProvider) {
+        setFolderPickerInitialProvider(preferredProvider);
+      }
+      if (!tokenRef.current) {
+        setPendingOpenFolderPicker(true);
+        setIsAuthModalOpen(true);
+        return;
+      }
+      setIsFolderPickerOpen(true);
+    },
+    []
+  );
 
   const getAuthToken = useCallback(() => tokenRef.current, []);
 
@@ -152,10 +169,11 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
     setCacheStats({ cachedBooksCount: stats.cachedBooksCount, totalMB: stats.totalMB });
   }, []);
 
-  // Al iniciar (o cambiar sesión JWT), cargar primero Dexie.js al instante y luego sincronizar con el servidor
+  // Al iniciar (o cambiar sesión JWT), cargar primero Dexie.js al instante, sincronizar biblioteca y conexiones de nube
   useEffect(() => {
     refreshLocalState();
     if (backendToken) {
+      oauthManager.hydrateFromBackend().catch(() => {});
       syncEngine
         .pullLibraryFromServer()
         .then((serverBooks) => {
@@ -168,6 +186,27 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
         .catch(() => {});
     }
   }, [backendToken, syncEngine, refreshLocalState]);
+
+  // Reabrir automáticamente el selector de carpetas al volver de /auth/callback?openPicker=...
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const openPicker = params.get('openPicker');
+    if (openPicker === 'gdrive' || openPicker === 'onedrive') {
+      setFolderPickerInitialProvider(openPicker);
+      if (tokenRef.current) {
+        setIsFolderPickerOpen(true);
+      } else {
+        setPendingOpenFolderPicker(true);
+        setIsAuthModalOpen(true);
+      }
+      params.delete('openPicker');
+      const nextUrl = params.toString()
+        ? `${window.location.pathname}?${params.toString()}`
+        : window.location.pathname;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
 
   // Extraer todas las etiquetas y colecciones únicas con sus conteos para la barra lateral
   const { allTags, allCollections, statusCounts } = useMemo(() => {
@@ -269,6 +308,10 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
         onClose={async () => {
           setActiveReadingBookId(null);
           await refreshLocalState();
+        }}
+        onConnectCloud={(provider) => {
+          setActiveReadingBookId(null);
+          handleRequestOpenFolderPicker(provider);
         }}
       />
     );
@@ -383,7 +426,7 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
           </span>
 
           <button
-            onClick={() => setIsFolderPickerOpen(true)}
+            onClick={() => handleRequestOpenFolderPicker()}
             style={{
               padding: '10px 14px',
               borderRadius: '10px',
@@ -881,7 +924,7 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
                   : 'Prueba limpiando los filtros de etiquetas o estado en la barra lateral.'}
               </p>
               <button
-                onClick={() => setIsFolderPickerOpen(true)}
+                onClick={() => handleRequestOpenFolderPicker()}
                 style={{
                   padding: '12px 20px',
                   borderRadius: '10px',
@@ -1165,6 +1208,7 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
       {isFolderPickerOpen && (
         <CloudFolderPickerModal
           coordinator={coordinator}
+          initialProvider={folderPickerInitialProvider}
           onClose={() => setIsFolderPickerOpen(false)}
           onFolderSynced={async () => {
             setIsFolderPickerOpen(false);
@@ -1181,17 +1225,27 @@ export const CloudReaderLibraryDashboard: React.FC<CloudReaderLibraryProps> = ({
           apiBaseUrl={apiBaseUrl}
           currentEmail={userEmail}
           isLoggedIn={Boolean(backendToken)}
-          onClose={() => setIsAuthModalOpen(false)}
+          onClose={() => {
+            setIsAuthModalOpen(false);
+            setPendingOpenFolderPicker(false);
+          }}
           onAuthSuccess={(token, email) => {
             localStorage.setItem('cloud_reader_backend_jwt', token);
             localStorage.setItem('cloud_reader_user_email', email);
+            tokenRef.current = token;
             setBackendToken(token);
             setUserEmail(email);
             setIsAuthModalOpen(false);
+            if (pendingOpenFolderPicker) {
+              setPendingOpenFolderPicker(false);
+              setIsFolderPickerOpen(true);
+            }
           }}
           onLogout={() => {
             localStorage.removeItem('cloud_reader_backend_jwt');
             localStorage.removeItem('cloud_reader_user_email');
+            oauthManager.clearAllLocalTokens();
+            tokenRef.current = null;
             setBackendToken(null);
             setUserEmail('');
             setIsAuthModalOpen(false);
@@ -1444,16 +1498,18 @@ const BookMetadataEditorModal: React.FC<BookMetadataEditorModalProps> = ({
 
 interface CloudFolderPickerModalProps {
   coordinator: CloudLibraryCoordinator;
+  initialProvider?: CloudProvider;
   onClose: () => void;
   onFolderSynced: () => Promise<void>;
 }
 
 const CloudFolderPickerModal: React.FC<CloudFolderPickerModalProps> = ({
   coordinator,
+  initialProvider = 'gdrive',
   onClose,
   onFolderSynced,
 }) => {
-  const [provider, setProvider] = useState<CloudProvider>('onedrive');
+  const [provider, setProvider] = useState<CloudProvider>(initialProvider);
   const [currentParentId, setCurrentParentId] = useState<string>('root');
   const [breadcrumbs, setBreadcrumbs] = useState<Array<{ id: string; name: string }>>([
     { id: 'root', name: 'Raíz' },
@@ -1462,8 +1518,9 @@ const CloudFolderPickerModal: React.FC<CloudFolderPickerModalProps> = ({
   const [isLoadingFolders, setIsLoadingFolders] = useState<boolean>(false);
   const [isScanningBooks, setIsScanningBooks] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [tokenRevision, setTokenRevision] = useState<number>(0);
 
-  const storedToken = oauthManager.getStoredTokens(provider);
+  const storedToken = useMemo(() => oauthManager.getStoredTokens(provider), [provider, tokenRevision]);
 
   const loadSubfolders = useCallback(
     async (targetParentId: string) => {
@@ -1483,14 +1540,39 @@ const CloudFolderPickerModal: React.FC<CloudFolderPickerModalProps> = ({
   );
 
   useEffect(() => {
+    let active = true;
     setCurrentParentId('root');
     setBreadcrumbs([{ id: 'root', name: 'Raíz' }]);
-    if (oauthManager.getStoredTokens(provider)) {
-      loadSubfolders('root');
-    } else {
-      setFolders([]);
+    setErrorMsg(null);
+
+    async function checkAndLoad() {
+      let tok = oauthManager.getStoredTokens(provider);
+      if (!tok) {
+        tok = await oauthManager.fetchTokenFromBackend(provider);
+        if (active && tok) {
+          setTokenRevision((r) => r + 1);
+        }
+      }
+      if (!active) return;
+      if (tok) {
+        loadSubfolders('root');
+      } else {
+        setFolders([]);
+      }
     }
+
+    checkAndLoad();
+    return () => {
+      active = false;
+    };
   }, [provider, loadSubfolders]);
+
+  const handleDisconnectProvider = () => {
+    oauthManager.disconnectProvider(provider, true);
+    setFolders([]);
+    setErrorMsg(null);
+    setTokenRevision((r) => r + 1);
+  };
 
   const handleConnectOAuth = async () => {
     try {
@@ -1627,6 +1709,38 @@ const CloudFolderPickerModal: React.FC<CloudFolderPickerModalProps> = ({
           </div>
         ) : (
           <>
+            {/* Cuenta conectada + botón Desconectar */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#475569',
+                backgroundColor: '#F1F5F9',
+                padding: '6px 10px',
+                borderRadius: '8px',
+              }}
+            >
+              <span>
+                Conectado:{' '}
+                <strong>{storedToken.accountEmail || storedToken.accountName || 'Cuenta vinculada'}</strong>
+              </span>
+              <button
+                onClick={handleDisconnectProvider}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#DC2626',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                Desconectar
+              </button>
+            </div>
+
             {/* Migas de pan (Breadcrumbs) para navegar subcarpetas */}
             <div
               style={{

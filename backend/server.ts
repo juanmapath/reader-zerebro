@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS book_annotations (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Conexiones OAuth de nube por usuario (tokens cifrados AES-256-GCM para sincronizar entre dispositivos)
+CREATE TABLE IF NOT EXISTS cloud_connections (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider VARCHAR(20) NOT NULL CHECK (provider IN ('onedrive', 'gdrive')),
+  account_email VARCHAR(255),
+  account_name VARCHAR(255),
+  access_token_enc TEXT NOT NULL,
+  refresh_token_enc TEXT,
+  expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(user_id, provider)
+);
 `;
 
 async function initializeDatabase(): Promise<void> {
@@ -251,6 +265,38 @@ function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(derivedBuffer, keyBuffer);
 }
 
+// Cifrado simétrico AES-256-GCM para almacenar tokens OAuth de nube en PostgreSQL
+function getTokenEncryptionKey(): Buffer {
+  const rawKey = process.env.TOKEN_ENCRYPTION_KEY || JWT_SECRET;
+  return crypto.createHash('sha256').update(rawKey).digest();
+}
+
+function encryptSecret(plaintext: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getTokenEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptSecret(encoded: string): string {
+  const [ivB64, tagB64, dataB64] = encoded.split(':');
+  if (!ivB64 || !tagB64 || !dataB64) {
+    throw new Error('Formato de token cifrado inválido');
+  }
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getTokenEncryptionKey(),
+    Buffer.from(ivB64, 'base64')
+  );
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataB64, 'base64')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
 // ============================================================================
 // 5. CONSTRUCCIÓN DEL SERVIDOR FASTIFY Y RUTAS REST API
 // ============================================================================
@@ -264,7 +310,9 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   // Habilitar CORS para Next.js Web y Capacitor (capacitor://localhost, http://localhost)
   await app.register(cors, {
-    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
+    origin: process.env.CORS_ORIGIN
+      ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+      : true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true,
@@ -921,7 +969,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     }),
   ]);
 
-  app.post('/api/oauth/gdrive/token', async (request, reply) => {
+  app.post('/api/oauth/gdrive/token', { preHandler: [authenticate] }, async (request, reply) => {
     const body = GDriveTokenExchangeSchema.parse(request.body);
     const clientId = process.env.GDRIVE_CLIENT_ID || body.client_id;
     const clientSecret = process.env.GDRIVE_CLIENT_SECRET;
@@ -967,6 +1015,202 @@ export async function buildServer(): Promise<FastifyInstance> {
     }
 
     return reply.status(200).send(payload);
+  });
+
+  // --------------------------------------------------------------------------
+  // MÓDULO 8: CONEXIONES DE NUBE SINCRONIZADAS ENTRE DISPOSITIVOS (/api/oauth/connections)
+  // Permite vincular Google Drive / OneDrive una sola vez (ej. en PC) y abrir
+  // los libros automáticamente desde el celular u otro navegador sin re-vincular.
+  // --------------------------------------------------------------------------
+  const SaveCloudConnectionSchema = z.object({
+    accessToken: z.string().min(1),
+    refreshToken: z.string().min(1).optional().nullable(),
+    expiresAt: z.number().int().positive(),
+    accountEmail: z.string().max(255).optional().nullable(),
+    accountName: z.string().max(255).optional().nullable(),
+  });
+
+  app.get('/api/oauth/connections', { preHandler: [authenticate] }, async (request) => {
+    const { userId } = request.user;
+    const res = await pool.query(
+      `SELECT provider, account_email AS "accountEmail", account_name AS "accountName",
+              expires_at AS "expiresAt",
+              (refresh_token_enc IS NOT NULL) AS "hasRefreshToken",
+              updated_at AS "updatedAt"
+       FROM cloud_connections
+       WHERE user_id = $1`,
+      [userId]
+    );
+    return { connections: res.rows };
+  });
+
+  app.put('/api/oauth/connections/:provider', { preHandler: [authenticate] }, async (request) => {
+    const { userId } = request.user;
+    const { provider } = z.object({ provider: CloudProviderEnum }).parse(request.params);
+    const body = SaveCloudConnectionSchema.parse(request.body);
+
+    const accessEnc = encryptSecret(body.accessToken);
+    const refreshEnc = body.refreshToken ? encryptSecret(body.refreshToken) : null;
+    const expiresAtIso = new Date(body.expiresAt).toISOString();
+
+    await pool.query(
+      `INSERT INTO cloud_connections (
+         user_id, provider, account_email, account_name,
+         access_token_enc, refresh_token_enc, expires_at, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (user_id, provider)
+       DO UPDATE SET
+         account_email = COALESCE(EXCLUDED.account_email, cloud_connections.account_email),
+         account_name = COALESCE(EXCLUDED.account_name, cloud_connections.account_name),
+         access_token_enc = EXCLUDED.access_token_enc,
+         refresh_token_enc = COALESCE(EXCLUDED.refresh_token_enc, cloud_connections.refresh_token_enc),
+         expires_at = EXCLUDED.expires_at,
+         updated_at = NOW()`,
+      [
+        userId,
+        provider,
+        body.accountEmail || null,
+        body.accountName || null,
+        accessEnc,
+        refreshEnc,
+        expiresAtIso,
+      ]
+    );
+
+    return { saved: true, provider };
+  });
+
+  app.post('/api/oauth/connections/:provider/token', { preHandler: [authenticate] }, async (request, reply) => {
+    const { userId } = request.user;
+    const { provider } = z.object({ provider: CloudProviderEnum }).parse(request.params);
+    const body = z
+      .object({ clientId: z.string().min(1).optional() })
+      .optional()
+      .parse(request.body || {});
+
+    const res = await pool.query(
+      `SELECT access_token_enc, refresh_token_enc, expires_at, account_email, account_name
+       FROM cloud_connections
+       WHERE user_id = $1 AND provider = $2`,
+      [userId, provider]
+    );
+
+    if (res.rowCount === 0) {
+      return reply.status(404).send({
+        error: 'CLOUD_NOT_CONNECTED',
+        message: `La cuenta de ${provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} no está vinculada a tu usuario.`,
+      });
+    }
+
+    const row = res.rows[0];
+    const expiresAtMs = new Date(row.expires_at).getTime();
+
+    // Si el access_token guardado aún es válido (con margen de 60s), devolverlo directo
+    if (expiresAtMs > Date.now() + 60_000) {
+      const accessToken = decryptSecret(row.access_token_enc);
+      return {
+        provider,
+        accessToken,
+        expiresAt: expiresAtMs,
+        accountEmail: row.account_email || undefined,
+        accountName: row.account_name || undefined,
+      };
+    }
+
+    // Si expiró, renovarlo automáticamente con el refresh_token cifrado
+    if (!row.refresh_token_enc) {
+      return reply.status(401).send({
+        error: 'CLOUD_TOKEN_EXPIRED',
+        message: `La sesión de ${provider === 'onedrive' ? 'OneDrive' : 'Google Drive'} expiró. Vuelve a vincular tu cuenta.`,
+      });
+    }
+
+    const refreshToken = decryptSecret(row.refresh_token_enc);
+    const tokenEndpoint =
+      provider === 'onedrive'
+        ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
+        : 'https://oauth2.googleapis.com/token';
+
+    const params = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
+
+    if (provider === 'gdrive') {
+      const clientId = process.env.GDRIVE_CLIENT_ID || body?.clientId;
+      const clientSecret = process.env.GDRIVE_CLIENT_SECRET;
+      if (!clientId || !clientSecret) {
+        return reply.status(500).send({
+          error: 'GDRIVE_OAUTH_NOT_CONFIGURED',
+          message: 'Faltan GDRIVE_CLIENT_ID o GDRIVE_CLIENT_SECRET en el backend.',
+        });
+      }
+      params.set('client_id', clientId);
+      params.set('client_secret', clientSecret);
+    } else {
+      const clientId = process.env.ONEDRIVE_CLIENT_ID || body?.clientId;
+      if (!clientId) {
+        return reply.status(500).send({
+          error: 'ONEDRIVE_OAUTH_NOT_CONFIGURED',
+          message: 'Falta ONEDRIVE_CLIENT_ID para renovar el token de OneDrive.',
+        });
+      }
+      params.set('client_id', clientId);
+    }
+
+    const refreshRes = await fetch(tokenEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+
+    if (!refreshRes.ok) {
+      const errText = await refreshRes.text();
+      app.log.warn({ provider, status: refreshRes.status, errText }, 'Cloud token refresh failed');
+      return reply.status(401).send({
+        error: 'CLOUD_REFRESH_FAILED',
+        message: `No se pudo renovar el acceso de ${provider === 'onedrive' ? 'OneDrive' : 'Google Drive'}. Vuelve a vincular tu cuenta.`,
+      });
+    }
+
+    const tokenData = (await refreshRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+
+    const newExpiresAtMs = Date.now() + Number(tokenData.expires_in || 3600) * 1000 - 60_000;
+    const newAccessEnc = encryptSecret(tokenData.access_token);
+    const newRefreshEnc = tokenData.refresh_token ? encryptSecret(tokenData.refresh_token) : null;
+
+    await pool.query(
+      `UPDATE cloud_connections
+       SET access_token_enc = $1,
+           refresh_token_enc = COALESCE($2, refresh_token_enc),
+           expires_at = $3,
+           updated_at = NOW()
+       WHERE user_id = $4 AND provider = $5`,
+      [newAccessEnc, newRefreshEnc, new Date(newExpiresAtMs).toISOString(), userId, provider]
+    );
+
+    return {
+      provider,
+      accessToken: tokenData.access_token,
+      expiresAt: newExpiresAtMs,
+      accountEmail: row.account_email || undefined,
+      accountName: row.account_name || undefined,
+    };
+  });
+
+  app.delete('/api/oauth/connections/:provider', { preHandler: [authenticate] }, async (request) => {
+    const { userId } = request.user;
+    const { provider } = z.object({ provider: CloudProviderEnum }).parse(request.params);
+    await pool.query(
+      `DELETE FROM cloud_connections WHERE user_id = $1 AND provider = $2`,
+      [userId, provider]
+    );
+    return { disconnected: true, provider };
   });
 
   return app;
