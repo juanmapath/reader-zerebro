@@ -493,7 +493,7 @@ export class OneDriveCloudAdapter implements CloudStorageProviderAdapter {
           : `https://graph.microsoft.com/v1.0/me/drive/items/${currentFolderId}/children?$select=id,name,size,lastModifiedDateTime,file,folder&$top=200`;
 
       while (nextUrl) {
-        const res = await fetch(nextUrl, {
+        const res: Response = await fetch(nextUrl, {
           headers: { Authorization: `Bearer ${token}` },
         });
 
@@ -501,7 +501,7 @@ export class OneDriveCloudAdapter implements CloudStorageProviderAdapter {
           throw new Error(`Error OneDrive al escanear carpeta ${currentFolderId}: HTTP ${res.status}`);
         }
 
-        const data = await res.json();
+        const data: { value?: any[]; '@odata.nextLink'?: string } = await res.json();
         const items: any[] = data.value || [];
 
         for (const item of items) {
@@ -640,7 +640,7 @@ export class GoogleDriveCloudAdapter implements CloudStorageProviderAdapter {
         const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
         const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=200${pageParam}`;
 
-        const res = await fetch(url, {
+        const res: Response = await fetch(url, {
           headers: { Authorization: `Bearer ${token}` },
         });
 
@@ -648,7 +648,7 @@ export class GoogleDriveCloudAdapter implements CloudStorageProviderAdapter {
           throw new Error(`Error Google Drive al escanear carpeta ${currentFolderId}: HTTP ${res.status}`);
         }
 
-        const data = await res.json();
+        const data: { files?: any[]; nextPageToken?: string } = await res.json();
         const files: any[] = data.files || [];
 
         for (const f of files) {
