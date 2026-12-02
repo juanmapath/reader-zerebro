@@ -217,24 +217,36 @@ export class PkceOAuthManager {
     }
 
     const cfg = this.configs[provider];
-    const tokenEndpoint =
-      provider === 'onedrive'
-        ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-        : 'https://oauth2.googleapis.com/token';
+    let res: Response;
 
-    const body = new URLSearchParams({
-      client_id: cfg.clientId,
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: cfg.redirectUri,
-      code_verifier: codeVerifier,
-    });
+    if (provider === 'gdrive') {
+      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
+      res = await fetch(`${apiBaseUrl}/api/oauth/gdrive/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: cfg.redirectUri,
+          code_verifier: codeVerifier,
+          client_id: cfg.clientId,
+        }),
+      });
+    } else {
+      const body = new URLSearchParams({
+        client_id: cfg.clientId,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: cfg.redirectUri,
+        code_verifier: codeVerifier,
+      });
 
-    const res = await fetch(tokenEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
+      res = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -288,22 +300,32 @@ export class PkceOAuthManager {
 
   private async refreshAccessToken(provider: CloudProvider, refreshToken: string): Promise<string> {
     const cfg = this.configs[provider];
-    const tokenEndpoint =
-      provider === 'onedrive'
-        ? 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-        : 'https://oauth2.googleapis.com/token';
+    let res: Response;
 
-    const body = new URLSearchParams({
-      client_id: cfg.clientId,
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken,
-    });
+    if (provider === 'gdrive') {
+      const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/+$/, '');
+      res = await fetch(`${apiBaseUrl}/api/oauth/gdrive/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: cfg.clientId,
+        }),
+      });
+    } else {
+      const body = new URLSearchParams({
+        client_id: cfg.clientId,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      });
 
-    const res = await fetch(tokenEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
+      res = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      });
+    }
 
     if (!res.ok) {
       this.disconnectProvider(provider);

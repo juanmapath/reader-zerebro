@@ -901,6 +901,74 @@ export async function buildServer(): Promise<FastifyInstance> {
     return { deleted: true, annotationId };
   });
 
+  // --------------------------------------------------------------------------
+  // MÓDULO 7: PROXY OAUTH 2.0 PARA GOOGLE DRIVE (/api/oauth/gdrive/token)
+  // Google exige client_secret para clientes Web incluso usando PKCE.
+  // Este endpoint mantiene GDRIVE_CLIENT_SECRET seguro en el backend.
+  // --------------------------------------------------------------------------
+  const GDriveTokenExchangeSchema = z.discriminatedUnion('grant_type', [
+    z.object({
+      grant_type: z.literal('authorization_code'),
+      code: z.string().min(1),
+      redirect_uri: z.string().url(),
+      code_verifier: z.string().min(1),
+      client_id: z.string().min(1).optional(),
+    }),
+    z.object({
+      grant_type: z.literal('refresh_token'),
+      refresh_token: z.string().min(1),
+      client_id: z.string().min(1).optional(),
+    }),
+  ]);
+
+  app.post('/api/oauth/gdrive/token', async (request, reply) => {
+    const body = GDriveTokenExchangeSchema.parse(request.body);
+    const clientId = process.env.GDRIVE_CLIENT_ID || body.client_id;
+    const clientSecret = process.env.GDRIVE_CLIENT_SECRET;
+
+    if (!clientId || !clientSecret) {
+      return reply.status(500).send({
+        error: 'GDRIVE_OAUTH_NOT_CONFIGURED',
+        message: 'Faltan GDRIVE_CLIENT_ID o GDRIVE_CLIENT_SECRET en el backend.',
+      });
+    }
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: body.grant_type,
+    });
+
+    if (body.grant_type === 'authorization_code') {
+      params.set('code', body.code);
+      params.set('redirect_uri', body.redirect_uri);
+      params.set('code_verifier', body.code_verifier);
+    } else {
+      params.set('refresh_token', body.refresh_token);
+    }
+
+    const googleRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+
+    const text = await googleRes.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { raw: text };
+    }
+
+    if (!googleRes.ok) {
+      app.log.warn({ status: googleRes.status, payload }, 'Google OAuth token exchange failed');
+      return reply.status(googleRes.status).send(payload);
+    }
+
+    return reply.status(200).send(payload);
+  });
+
   return app;
 }
 
